@@ -133,6 +133,7 @@ On macOS the app lives in the **menu bar only** — no Dock icon, no regular win
 - **Open/close the popover:** click the menu bar icon, or press **⌥⇧G** (configurable). It closes automatically when it loses focus.
 - **Add a repository:** click the repo name (top-left) → *Add repository…*, or use the button on the empty state / in Settings. Pick any folder inside a git working tree.
 - **Switch repositories:** repo dropdown, top-left.
+- **Open project tabs:** ⌘-click (Ctrl-click on Linux) a repository in the dropdown to add a compact tab. Click a tab to switch projects; ✕ closes only the tab. Tabs last for the current session.
 
 ### Window mode (Linux)
 

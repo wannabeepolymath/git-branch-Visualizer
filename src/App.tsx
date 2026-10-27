@@ -99,17 +99,10 @@ export default function App() {
 
   // The worktree the app acts on. Pass undefined when it's the main worktree so
   // backend commands use the repo path directly and skip worktree validation.
-  const focusedWt = worktrees.find((w) => w.path === focusedWorktree);
   // Actions run in the focused worktree; pass undefined for the registered repo
   // path so the backend uses it directly and skips worktree validation.
   const worktreeArg =
     focusedWorktree && focusedWorktree !== repoPath ? focusedWorktree : undefined;
-  const focusedWorktreeLabel = worktreeArg
-    ? (focusedWt?.branch ?? focusedWt?.head.slice(0, 7))
-    : undefined;
-  const clearFocus = () => {
-    if (repoPath) setFocusedWorktree(repoPath);
-  };
 
   // null clears to "all branches". additive (⌘/Ctrl-click) toggles a ref in the set; plain click focuses one.
   const selectRef = useCallback((ref: string | null, additive: boolean) => {
@@ -301,9 +294,7 @@ export default function App() {
         onChanged={refresh}
         onToast={show}
         onResetWindow={resetWindow}
-        focusedWorktreeLabel={focusedWorktreeLabel}
         worktreeArg={worktreeArg}
-        onClearFocus={clearFocus}
         commitSearch={commitSearch}
         onCommitSearch={setCommitSearch}
       />

@@ -1,4 +1,4 @@
-import { useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { fetchRepo, pullRepo, quitApp, type RepoInfo, type Settings } from "../lib/ipc";
 import { PromptPopover, useDismiss } from "./ContextMenu";
 
@@ -105,8 +105,11 @@ function GearIcon() {
   );
 }
 
+const focusRing =
+  "focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none focus-visible:ring-inset";
+
 const iconBtn =
-  "flex size-6 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent";
+  "flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent";
 
 function IconButton({
   label,
@@ -152,9 +155,7 @@ export function Header({
   onChanged,
   onToast,
   onResetWindow,
-  focusedWorktreeLabel,
   worktreeArg,
-  onClearFocus,
   commitSearch,
   onCommitSearch,
 }: {
@@ -169,11 +170,8 @@ export function Header({
   onChanged: () => void;
   onToast: (msg: string) => void;
   onResetWindow: () => void;
-  /** Branch/short-SHA of the focused worktree, when it isn't the main one. */
-  focusedWorktreeLabel?: string;
   /** Focused worktree path for pull; undefined = the repo's main worktree. */
   worktreeArg?: string;
-  onClearFocus: () => void;
   commitSearch: string;
   onCommitSearch: (q: string) => void;
 }) {
@@ -188,6 +186,30 @@ export function Header({
   const [quitConfirm, setQuitConfirm] = useState<{ x: number; y: number } | null>(null);
   const switcherRef = useRef<HTMLDivElement>(null);
   useDismiss(switcherRef, () => setOpen(false));
+  // Project tabs are opt-in (⌘/Ctrl-click in the menu). ponytail: session-only, not persisted.
+  const [tabIds, setTabIds] = useState<string[]>([]);
+  const tabs = tabIds.flatMap((id) => settings.repos.find((r) => r.id === id) ?? []);
+  // Drop tabs of removed repos so a re-added repo (same path id) doesn't come back as a tab.
+  useEffect(() => {
+    setTabIds((ids) => {
+      const next = ids.filter((id) => settings.repos.some((r) => r.id === id));
+      return next.length === ids.length ? ids : next;
+    });
+  }, [settings.repos]);
+  // Bring the active tab into view on switch, when it's opened, or on return from settings.
+  const activeTabRef = useRef<HTMLSpanElement>(null);
+  const activeTabOpen = !!activeRepo && tabIds.includes(activeRepo.id);
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeRepo?.id, activeTabOpen, inSettings]);
+  const tabsRef = useRef<HTMLElement>(null);
+  const previousTabCount = useRef(0);
+  useEffect(() => {
+    if (tabs.length > previousTabCount.current) {
+      tabsRef.current?.lastElementChild?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    previousTabCount.current = tabs.length;
+  }, [tabs.length]);
 
   const doFetch = () => {
     if (!activeRepo || fetching) return;
@@ -238,9 +260,12 @@ export function Header({
       )}
 
       {!inSettings && (
-        <div ref={switcherRef} className="relative min-w-0">
+        // Not `relative`: the menu anchors to the header so it fits the narrow popover.
+        <div ref={switcherRef} className="min-w-0 shrink-[0.5]">
         <button
-          className="flex max-w-[240px] items-center gap-1.5 rounded px-1.5 py-1 text-[13px] font-medium hover:bg-hover"
+          className={`flex max-w-[180px] min-w-0 items-center gap-1.5 rounded px-1.5 py-1 text-[13px] font-medium hover:bg-hover ${focusRing}`}
+          aria-expanded={open}
+          title={activeRepo?.path}
           onClick={() => setOpen((o) => !o)}
         >
           <span className="truncate">{activeRepo ? activeRepo.name : "No repository"}</span>
@@ -249,7 +274,7 @@ export function Header({
           </span>
         </button>
         {open && (
-          <div className="absolute top-full left-0 z-50 mt-1 w-64 rounded-md border border-edge bg-panel py-1 shadow-xl shadow-black/20">
+          <div className="absolute top-full left-2 z-50 mt-1 w-64 max-w-[calc(100%-1rem)] rounded-md border border-edge bg-panel py-1 shadow-xl shadow-black/20">
             {settings.repos.length === 0 && (
               <div className="px-3 py-1.5 text-[11px] text-faint">No repositories yet</div>
             )}
@@ -257,7 +282,12 @@ export function Header({
               <button
                 key={r.id}
                 className="block w-full px-3 py-1.5 text-left hover:bg-hover"
-                onClick={() => {
+                onClick={(e) => {
+                  // ⌘/Ctrl-click opens a tab in the background and keeps the menu open.
+                  if (e.metaKey || e.ctrlKey) {
+                    setTabIds((ids) => (ids.includes(r.id) ? ids : [...ids, r.id]));
+                    return;
+                  }
                   setOpen(false);
                   if (r.id !== activeRepo?.id) onSwitchRepo(r.id);
                 }}
@@ -284,24 +314,55 @@ export function Header({
             >
               Add repository…
             </button>
+            {settings.repos.length > 0 && (
+              <div className="px-3 pt-0.5 pb-1 text-[10px] text-faint">⌘/Ctrl-click to open a tab</div>
+            )}
           </div>
         )}
         </div>
       )}
 
-      {!inSettings && focusedWorktreeLabel && (
-        <button
-          className="flex min-w-0 shrink items-center gap-1 rounded bg-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-accent hover:opacity-80"
-          onClick={onClearFocus}
-          title="Focused worktree — click to return to the default worktree"
+      {!inSettings && tabs.length > 0 && (
+        <nav
+          ref={tabsRef}
+          aria-label="Open projects"
+          className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]"
         >
-          <span className="shrink-0">⧉</span>
-          <span className="max-w-[120px] truncate">{focusedWorktreeLabel}</span>
-          <span className="shrink-0 opacity-70">✕</span>
-        </button>
+          {tabs.map((r) => {
+            const active = r.id === activeRepo?.id;
+            return (
+              <span
+                key={r.id}
+                ref={active ? activeTabRef : undefined}
+                className={`flex shrink-0 items-center rounded text-[11px] font-medium ${
+                  active ? "bg-accent-soft text-accent" : "bg-panel2 text-muted"
+                }`}
+              >
+                <button
+                  aria-current={active ? "true" : undefined}
+                  title={r.path}
+                  className={`max-w-[120px] truncate rounded py-0.5 pr-1 pl-1.5 hover:text-fg ${focusRing}`}
+                  onClick={() => {
+                    if (!active) onSwitchRepo(r.id);
+                  }}
+                >
+                  {r.name}
+                </button>
+                <button
+                  aria-label={`Close ${r.name} tab`}
+                  title={`Close tab (${r.path})`}
+                  className={`rounded py-0.5 pr-1.5 pl-0.5 opacity-70 hover:opacity-100 ${focusRing}`}
+                  onClick={() => setTabIds((ids) => ids.filter((id) => id !== r.id))}
+                >
+                  ✕
+                </button>
+              </span>
+            );
+          })}
+        </nav>
       )}
 
-      <div data-tauri-drag-region="" className="h-full flex-1" />
+      <div data-tauri-drag-region="" className="h-full min-w-3 flex-1" />
 
       {inSettings && (
         <IconButton
