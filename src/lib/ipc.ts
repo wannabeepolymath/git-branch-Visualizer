@@ -21,12 +21,11 @@ export interface BranchInfo {
   lastCommitSubject: string;
 }
 
+// No author here: the list never shows it (CommitDetail has it).
 export interface CommitInfo {
   hash: string;
   parents: string[];
   subject: string;
-  authorName: string;
-  authorEmail: string;
   timestamp: number;
   refs: string[]; // "main", "origin/main", "tag:v1.0"
 }
@@ -37,6 +36,8 @@ export interface FileChange {
 }
 
 export type CommitDetail = CommitInfo & {
+  authorName: string;
+  authorEmail: string;
   body: string;
   files: FileChange[];
 };
@@ -127,9 +128,11 @@ export const pickRepoFolder = (): Promise<string | null> => invoke("pick_repo_fo
 
 export const addRepo = (path: string): Promise<RepoInfo> => invoke("add_repo", { path });
 
-export const removeRepo = (repoId: string): Promise<void> => invoke("remove_repo", { repoId });
+/** Resolves to the updated settings. */
+export const removeRepo = (repoId: string): Promise<Settings> => invoke("remove_repo", { repoId });
 
-export const setActiveRepo = (repoId: string): Promise<void> =>
+/** Resolves to the updated settings. */
+export const setActiveRepo = (repoId: string): Promise<Settings> =>
   invoke("set_active_repo", { repoId });
 
 export const getBranches = (repoId: string): Promise<BranchInfo[]> =>
@@ -145,16 +148,27 @@ export const openWorktree = (
   targetId: string,
 ): Promise<void> => invoke("open_worktree", { repoId, worktreePath, targetId });
 
+// Request order for get_log. The backend runs requests in parallel and kills a
+// search once a newer request for something else arrives; this tells it which is
+// newer. Time-based so it keeps increasing across a webview reload.
+let logSeq = 0;
+
 export const getLog = (
   repoId: string,
   refs: string[], // empty = all branches/remotes/tags
   skip: number,
   limit: number,
   query = "", // message text, or a ≥7-char hash prefix
-): Promise<CommitInfo[]> => invoke("get_log", { repoId, refs, skip, limit, query });
+): Promise<CommitInfo[]> => {
+  logSeq = Math.max(Date.now(), logSeq + 1);
+  return invoke("get_log", { repoId, refs, skip, limit, query, seq: logSeq });
+};
 
 export const getCommit = (repoId: string, hash: string): Promise<CommitDetail> =>
   invoke("get_commit", { repoId, hash });
+
+/** Last line of a diff the backend cut short (it sends at most 600 lines). */
+export const DIFF_TRUNCATED = "… diff truncated";
 
 /** Unified diff for one path as changed by a commit (vs its first parent). */
 export const diffCommitFile = (repoId: string, hash: string, path: string): Promise<string> =>
@@ -226,9 +240,15 @@ export const pushBranch = (
   force: boolean,
 ): Promise<void> => invoke("push_branch", { repoId, branch, upstream, setUpstream, force });
 
-/** Subscribe to backend repo-change notifications. Resolves to an unlisten fn. */
-export function onRepoChanged(cb: (repoId: string) => void): Promise<UnlistenFn> {
-  return listen<{ repoId: string }>("repo-changed", (e) => cb(e.payload.repoId));
+/**
+ * Subscribe to backend repo-change notifications (sent only while the window is
+ * visible). `changedAt` is when the last change was seen, in unix ms. Resolves to
+ * an unlisten fn.
+ */
+export function onRepoChanged(cb: (repoId: string, changedAt: number) => void): Promise<UnlistenFn> {
+  return listen<{ repoId: string; changedAt: number }>("repo-changed", (e) =>
+    cb(e.payload.repoId, e.payload.changedAt),
+  );
 }
 
 /**

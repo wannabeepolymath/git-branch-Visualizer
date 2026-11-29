@@ -169,6 +169,16 @@ impl AppState {
         Ok(self.settings.lock().map_err(|e| e.to_string())?.clone())
     }
 
+    /// Persist the settings as they are when the write starts. The snapshot is taken
+    /// under the write lock: commands now run in parallel, and a snapshot taken
+    /// before waiting could land on disk after a newer one (two quick repo switches
+    /// → the file keeps the first).
+    pub fn save(&self) -> Result<(), String> {
+        let _guard = PERSIST.lock().map_err(|e| e.to_string())?;
+        let snap = self.snapshot()?;
+        write_atomic(&self.config_path, &snap)
+    }
+
     pub fn repo_path(&self, repo_id: &str) -> Result<String, String> {
         self.settings
             .lock()
@@ -187,12 +197,12 @@ impl AppState {
 /// which is the very corruption the rename is here to prevent.
 static PERSIST: Mutex<()> = Mutex::new(());
 
-pub fn persist(path: &Path, settings: &Settings) -> Result<(), String> {
+/// Callers hold `PERSIST` (see `AppState::save`).
+fn write_atomic(path: &Path, settings: &Settings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    let _guard = PERSIST.lock().map_err(|e| e.to_string())?;
     // Write-then-rename: this runs on every checkbox toggle, and a plain write that
     // dies half-way leaves a truncated file that `load` can only read as corrupt.
     // The temp file is a sibling so the rename stays on one filesystem (atomic).
@@ -311,7 +321,9 @@ mod tests {
             path: "/a".into(),
         });
 
-        persist(&cfg, &s).unwrap();
+        let st = AppState::load(cfg.clone(), "Alt+Shift+G"); // no file yet: defaults
+        *st.settings.lock().unwrap() = s;
+        st.save().unwrap();
 
         assert!(!cfg.with_extension("tmp").exists(), "temp must be renamed");
         let loaded = AppState::load(cfg.clone(), "Alt+Shift+G");

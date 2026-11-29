@@ -2,7 +2,11 @@
 //! All functions take the repo's working-tree path. Pure parsers are unit-tested.
 
 use serde::Serialize;
-use std::process::Command;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,14 +21,14 @@ pub struct BranchInfo {
     pub last_commit_subject: String,
 }
 
+/// A commit-list row. Deliberately no author: the list never shows it, and on a
+/// deep window it was ~20% of every log payload. `CommitDetail` carries it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommitInfo {
     pub hash: String,
     pub parents: Vec<String>,
     pub subject: String,
-    pub author_name: String,
-    pub author_email: String,
     pub timestamp: i64,
     pub refs: Vec<String>,
 }
@@ -41,6 +45,8 @@ pub struct FileChange {
 pub struct CommitDetail {
     #[serde(flatten)]
     pub commit: CommitInfo,
+    pub author_name: String,
+    pub author_email: String,
     pub body: String,
     pub files: Vec<FileChange>,
 }
@@ -77,29 +83,142 @@ pub struct WorktreeInfo {
 /// `allow_one` also accepts exit status 1 (used by `git diff --no-index`,
 /// which signals "differences found" — not an error — with code 1).
 fn git_full(repo: &str, args: &[&str], allow_one: bool) -> Result<(String, String), String> {
-    let out = Command::new("git")
-        .arg("-C")
+    let out = git_cmd(repo, args)
+        .output()
+        .map_err(|e| format!("failed to run git: {e}"))?;
+    finish(out.status, &out.stdout, &out.stderr, allow_one)
+}
+
+fn git_cmd<S: AsRef<std::ffi::OsStr>>(repo: &str, args: &[S]) -> Command {
+    let mut cmd = Command::new(git_bin());
+    cmd.arg("-C")
         .arg(repo)
         .arg("--no-optional-locks")
         .args(["-c", "core.quotepath=false"]) // must precede the subcommand
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|e| format!("failed to run git: {e}"))?;
-    if out.status.success() || (allow_one && out.status.code() == Some(1)) {
+        .env("LC_ALL", "C");
+    cmd
+}
+
+fn finish(
+    status: std::process::ExitStatus,
+    stdout: &[u8],
+    stderr: &[u8],
+    allow_one: bool,
+) -> Result<(String, String), String> {
+    if status.success() || (allow_one && status.code() == Some(1)) {
         Ok((
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
+            String::from_utf8_lossy(stdout).into_owned(),
+            String::from_utf8_lossy(stderr).into_owned(),
         ))
     } else {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let err = String::from_utf8_lossy(stderr).trim().to_string();
         Err(if err.is_empty() {
-            format!("git exited with status {}", out.status)
+            format!("git exited with status {status}")
         } else {
             err
         })
     }
+}
+
+/// The git executable. On macOS `/usr/bin/git` is an xcrun shim that re-resolves
+/// the developer directory on every call: 41 ms per spawn vs 15 ms for the real
+/// binary (measured), and a refresh spawns ~15 of them. When PATH would pick the
+/// shim — always, for an app launched from Finder — ask xcrun once instead.
+fn git_bin() -> &'static PathBuf {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        {
+            let on_path = std::env::var_os("PATH").and_then(|p| {
+                std::env::split_paths(&p)
+                    .map(|d| d.join("git"))
+                    .find(|f| f.is_file())
+            });
+            if on_path.as_deref() == Some(std::path::Path::new("/usr/bin/git")) {
+                let real = Command::new("/usr/bin/xcrun")
+                    .args(["--find", "git"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+                if let Some(real) = real.filter(|p| p.is_file()) {
+                    return real;
+                }
+            }
+        }
+        PathBuf::from("git")
+    })
+}
+
+/// Lines of a diff the UI shows. `git_capped` stops reading (and kills git) past
+/// this, or past `DIFF_MAX_BYTES` for minified one-line files — a vendored bundle's
+/// diff measured 1.15 MB / 26k lines and 1.6 s, all of it thrown away by the UI.
+const DIFF_MAX_LINES: usize = 600;
+const DIFF_MAX_BYTES: u64 = 512 * 1024;
+pub const DIFF_TRUNCATED: &str = "… diff truncated";
+
+/// Like `git_ok`, but returns at most `DIFF_MAX_LINES` lines, followed by a
+/// `DIFF_TRUNCATED` line when there was more.
+fn git_capped(repo: &str, args: &[&str], allow_one: bool) -> Result<String, String> {
+    let mut child = git_cmd(repo, args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run git: {e}"))?;
+    let stderr = drain_stderr(&mut child);
+    let (mut text, truncated) = match read_capped(child.stdout.take()) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+    };
+    if truncated {
+        let _ = child.kill();
+        let _ = child.wait();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(DIFF_TRUNCATED);
+        return Ok(text);
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    finish(status, &[], &stderr.join().unwrap_or_default(), allow_one).map(|_| text)
+}
+
+/// Up to `DIFF_MAX_LINES` lines / `DIFF_MAX_BYTES` bytes, and whether there was more.
+fn read_capped(stdout: Option<std::process::ChildStdout>) -> Result<(String, bool), String> {
+    let stdout = stdout.ok_or("git stdout missing")?;
+    let mut reader = BufReader::new(stdout.take(DIFF_MAX_BYTES));
+    let mut text = String::new();
+    let mut line = Vec::new();
+    for _ in 0..DIFF_MAX_LINES {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).map_err(|e| e.to_string())? == 0 {
+            // EOF of the real stream, or of the byte cap.
+            return Ok((text, reader.into_inner().limit() == 0));
+        }
+        text.push_str(&String::from_utf8_lossy(&line));
+    }
+    let more = !reader.fill_buf().map_err(|e| e.to_string())?.is_empty();
+    Ok((text, more || reader.get_ref().limit() == 0))
+}
+
+/// Reads a child's stderr on its own thread. Reading it only after stdout let a
+/// chatty stderr (an external diff or textconv helper) fill its pipe and stall
+/// git while we waited on stdout — `Command::output` drains both at once.
+fn drain_stderr(child: &mut Child) -> std::thread::JoinHandle<Vec<u8>> {
+    let pipe = child.stderr.take();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    })
 }
 
 fn git_ok(repo: &str, args: &[&str], allow_one: bool) -> Result<String, String> {
@@ -115,13 +234,20 @@ fn git_owned(repo: &str, args: &[String]) -> Result<String, String> {
     git(repo, &args.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-/// git version of a for-each-ref line: fields separated by NUL.
+/// git version of a for-each-ref line: fields separated by NUL. The app lists with
+/// `REF_FORMAT_FAST` (same leading fields); tests use this as ground truth.
+#[cfg(test)]
 const REF_FORMAT: &str =
     "%(HEAD)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)%00%(subject)";
 
-const LOG_FORMAT: &str = "%H%x00%P%x00%s%x00%an%x00%ae%x00%ct%x00%D";
-// Adds body as an 8th NUL field for commit detail.
-const SHOW_FORMAT: &str = "%H%x00%P%x00%s%x00%an%x00%ae%x00%ct%x00%D%x00%b";
+/// The same fields plus the full ref name, object id and upstream ref, which key
+/// the ahead/behind cache; `%(upstream:track)` is left empty (see `get_branches`).
+const REF_FORMAT_FAST: &str =
+    "%(HEAD)%00%(refname:short)%00%(upstream:short)%00%00%(committerdate:unix)%00%(subject)%00%(refname)%00%(objectname)%00%(upstream)";
+
+const LOG_FORMAT: &str = "%H%x00%P%x00%s%x00%ct%x00%D";
+// Detail: author, then body; the trailing NUL separates it from --name-status.
+const SHOW_FORMAT: &str = "%H%x00%P%x00%s%x00%ct%x00%D%x00%an%x00%ae%x00%b%x00";
 
 // ---- pure parsers ----
 
@@ -200,18 +326,16 @@ fn clean_refs(d: &str) -> Vec<String> {
 /// Parse one NUL-separated `git log` line (LOG_FORMAT) into a CommitInfo.
 /// None for malformed lines, including an unparseable commit date.
 pub fn parse_log_line(line: &str) -> Option<CommitInfo> {
-    let f: Vec<&str> = line.splitn(7, '\u{0}').collect();
-    if f.len() < 7 {
+    let f: Vec<&str> = line.splitn(5, '\u{0}').collect();
+    if f.len() < 5 {
         return None;
     }
     Some(CommitInfo {
         hash: f[0].to_string(),
         parents: f[1].split_whitespace().map(String::from).collect(),
         subject: f[2].to_string(),
-        author_name: f[3].to_string(),
-        author_email: f[4].to_string(),
-        timestamp: f[5].parse().ok()?,
-        refs: clean_refs(f[6]),
+        timestamp: f[3].parse().ok()?,
+        refs: clean_refs(f[4]),
     })
 }
 
@@ -336,12 +460,14 @@ pub fn parse_worktree_list(out: &str) -> Vec<WorktreeInfo> {
 pub fn get_worktrees(repo: &str) -> Result<Vec<WorktreeInfo>, String> {
     let out = git(repo, &["worktree", "list", "--porcelain"])?;
     let mut worktrees = parse_worktree_list(&out);
-    for w in worktrees.iter_mut() {
-        if !w.head.is_empty() {
-            // bare worktrees have no HEAD/working tree
-            w.dirty = is_dirty(&w.path);
+    // In parallel: one status per worktree, serially, measured 2.3 s for 11 of them
+    // (each 70–800 ms). ponytail: one thread per worktree; a pool if anyone has 100.
+    std::thread::scope(|s| {
+        // bare worktrees have no HEAD/working tree
+        for w in worktrees.iter_mut().filter(|w| !w.head.is_empty()) {
+            s.spawn(move || w.dirty = is_dirty(&w.path));
         }
-    }
+    });
     Ok(worktrees)
 }
 
@@ -355,26 +481,144 @@ fn is_dirty(path: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Ahead/behind counts keyed by (branch commit, upstream commit). In a full
+/// clone the pair of commits determines the answer, so entries never go stale —
+/// only unused. Shallow clones skip the cache: deepening changes reachability
+/// without changing either commit. (Replace refs and grafts would too — ignored.)
+type AheadBehind = HashMap<(String, String), (u32, u32)>;
+static AHEAD_BEHIND: LazyLock<Mutex<AheadBehind>> = LazyLock::new(Default::default);
+
+/// Above this many uncached pairs, one `%(upstream:track)` pass beats a
+/// `rev-list` per pair.
+const MAX_SINGLE_COUNTS: usize = 8;
+
+/// One listing row: the branch, its commit, and its upstream's full ref name.
+type Listed<'a> = (BranchInfo, &'a str, &'a str);
+
+/// `for-each-ref` over heads AND remotes (remotes supply upstream commit ids even
+/// when they aren't shown). `track` fills `%(upstream:track)` — the expensive atom,
+/// which walks history per tracked branch: 0.4–0.6 s vs 0.1–0.2 s without, measured
+/// on 969 branches.
+fn list_refs(repo: &str, track: bool) -> Result<String, String> {
+    let format = if track {
+        REF_FORMAT_FAST.replacen("%00%00", "%00%(upstream:track)%00", 1)
+    } else {
+        REF_FORMAT_FAST.to_string()
+    };
+    git(repo, &["for-each-ref", &format!("--format={format}"), "refs/heads", "refs/remotes"])
+}
+
+/// Rows to show, plus every listed ref's commit (to look upstreams up in).
+fn parse_refs(out: &str, include_remotes: bool) -> (Vec<Listed<'_>>, HashMap<&str, &str>) {
+    let mut commit_of = HashMap::new();
+    let mut rows = Vec::new();
+    for line in out.lines() {
+        let f: Vec<&str> = line.split('\u{0}').collect();
+        if f.len() < 9 {
+            continue;
+        }
+        commit_of.insert(f[6], f[7]);
+        let is_remote = f[6].starts_with("refs/remotes/");
+        if is_remote && !include_remotes {
+            continue;
+        }
+        if let Some(b) = parse_for_each_ref_line(line, is_remote) {
+            rows.push((b, f[7], f[8]));
+        }
+    }
+    (rows, commit_of)
+}
+
+/// The (branch commit, upstream commit) pair a row's counts depend on; None for
+/// remotes, untracked branches, and an upstream whose ref is gone ("[gone]" = 0/0).
+fn pair(row: &Listed, commit_of: &HashMap<&str, &str>) -> Option<(String, String)> {
+    let (b, commit, upstream) = row;
+    if b.is_remote || upstream.is_empty() {
+        return None;
+    }
+    commit_of.get(upstream).map(|up| (commit.to_string(), up.to_string()))
+}
+
 pub fn get_branches(repo: &str, include_remotes: bool) -> Result<Vec<BranchInfo>, String> {
-    let mut out = Vec::new();
-    let locals = git(repo, &["for-each-ref", &format!("--format={REF_FORMAT}"), "refs/heads"])?;
-    for line in locals.lines() {
-        if let Some(b) = parse_for_each_ref_line(line, false) {
-            out.push(b);
-        }
+    if is_shallow(repo) {
+        let out = list_refs(repo, true)?;
+        return Ok(parse_refs(&out, include_remotes).0.into_iter().map(|r| r.0).collect());
     }
-    if include_remotes {
-        let remotes = git(
-            repo,
-            &["for-each-ref", &format!("--format={REF_FORMAT}"), "refs/remotes"],
-        )?;
-        for line in remotes.lines() {
-            if let Some(b) = parse_for_each_ref_line(line, true) {
-                out.push(b);
+    let out = list_refs(repo, false)?;
+    let (mut rows, commit_of) = parse_refs(&out, include_remotes);
+    let mut cache = lock(&AHEAD_BEHIND);
+    let mut fresh = AheadBehind::new();
+    let mut misses = Vec::new(); // (row index, pair)
+    for (i, row) in rows.iter_mut().enumerate() {
+        let Some(key) = pair(row, &commit_of) else { continue };
+        match cache.get(&key) {
+            Some(&ab) => {
+                (row.0.ahead, row.0.behind) = ab;
+                fresh.insert(key, ab);
             }
+            None => misses.push((i, key)),
         }
     }
-    Ok(out)
+    if misses.len() <= MAX_SINGLE_COUNTS {
+        // A commit or a pull moves only a few branches: count just those, in parallel.
+        let counted: Vec<Option<(u32, u32)>> = std::thread::scope(|s| {
+            let jobs: Vec<_> = misses
+                .iter()
+                .map(|(_, (b, u))| s.spawn(move || count_ahead_behind(repo, b, u)))
+                .collect();
+            jobs.into_iter().map(|j| j.join().ok().flatten()).collect()
+        });
+        if counted.iter().all(Option::is_some) {
+            for ((i, key), ab) in misses.into_iter().zip(counted.into_iter().flatten()) {
+                (rows[i].0.ahead, rows[i].0.behind) = ab;
+                fresh.insert(key, ab);
+            }
+            *cache = fresh; // ponytail: only this listing's pairs — it serves the active repo
+            return Ok(rows.into_iter().map(|r| r.0).collect());
+        }
+    }
+    // Many misses (first load, a fetch), or a count failed: one listing with track.
+    // One for-each-ref isn't an atomic snapshot — a ref can move while it runs, so a
+    // row's count may belong to other commits than the ones it prints. Only pairs
+    // identical in the listings before and after it get cached.
+    // ponytail: a ref that moves and moves back mid-listing still slips through.
+    let before: HashMap<String, (String, String)> = rows
+        .iter()
+        .filter_map(|r| Some((r.0.name.clone(), pair(r, &commit_of)?)))
+        .collect();
+    drop(rows);
+    let out = list_refs(repo, true)?;
+    let (rows, commit_of) = parse_refs(&out, include_remotes);
+    let after_out = list_refs(repo, false)?;
+    let (after_rows, after_commit_of) = parse_refs(&after_out, include_remotes);
+    let after: HashMap<&str, (String, String)> = after_rows
+        .iter()
+        .filter_map(|r| Some((r.0.name.as_str(), pair(r, &after_commit_of)?)))
+        .collect();
+    let mut fresh = AheadBehind::new();
+    for row in &rows {
+        let Some(key) = pair(row, &commit_of) else { continue };
+        let name = row.0.name.as_str();
+        if before.get(name) == Some(&key) && after.get(name) == Some(&key) {
+            fresh.insert(key, (row.0.ahead, row.0.behind));
+        }
+    }
+    *cache = fresh;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// (ahead, behind) of `branch` relative to `upstream`, both commit ids.
+fn count_ahead_behind(repo: &str, branch: &str, upstream: &str) -> Option<(u32, u32)> {
+    let out = git(repo, &["rev-list", "--left-right", "--count", &format!("{branch}...{upstream}")]).ok()?;
+    let mut n = out.split_whitespace().map(|x| x.parse().ok());
+    Some((n.next()??, n.next()??))
+}
+
+/// Whether `repo` is a shallow clone. Asked every refresh (one ~15 ms spawn):
+/// remembering the answer, or the git dir, misjudged a path reused by another clone.
+/// Unknown → true, which only means the uncached path.
+fn is_shallow(repo: &str) -> bool {
+    git(repo, &["rev-parse", "--is-shallow-repository"]).map_or(true, |o| o.trim() != "false")
 }
 
 /// argv for `git log`. The trailing `--` is load-bearing: without it a ref that
@@ -411,8 +655,11 @@ pub fn get_log(
     skip: u32,
     limit: u32,
     query: &str,
+    seq: u64,
 ) -> Result<Vec<CommitInfo>, String> {
     let query = query.trim();
+    let key = format!("{repo}\n{query}");
+    claim(&key, seq);
     // Hex-only, so it can't smuggle an option into rev-parse.
     if query.len() >= 7 && query.chars().all(|c| c.is_ascii_hexdigit()) {
         let spec = format!("{query}^{{commit}}");
@@ -424,40 +671,120 @@ pub fn get_log(
             return Ok(out.lines().filter_map(parse_log_line).collect());
         }
     }
-    let out = git_owned(repo, &log_args(refs, skip, limit, query))?;
+    let args = log_args(refs, skip, limit, query);
+    let out = if query.is_empty() {
+        git_owned(repo, &args)?
+    } else {
+        search(repo, &args, key)?
+    };
     Ok(out.lines().filter_map(parse_log_line).collect())
 }
 
-pub fn get_commit(repo: &str, hash: &str) -> Result<CommitDetail, String> {
-    let meta = git(repo, &["show", "--no-patch", &format!("--format={SHOW_FORMAT}"), hash])?;
-    let raw = meta.strip_suffix('\n').unwrap_or(&meta);
-    let f: Vec<&str> = raw.splitn(8, '\u{0}').collect();
-    if f.len() < 8 {
-        return Err("unexpected git show output".to_string());
-    }
-    let commit = CommitInfo {
-        hash: f[0].to_string(),
-        parents: f[1].split_whitespace().map(String::from).collect(),
-        subject: f[2].to_string(),
-        author_name: f[3].to_string(),
-        author_email: f[4].to_string(),
-        timestamp: f[5].parse().map_err(|_| "unexpected git show output".to_string())?,
-        refs: clean_refs(f[6]),
-    };
-    let body = f[7].trim_end().to_string();
+/// Log-request bookkeeping, under one lock so "which request is newest" and "kill
+/// the searches it replaces" happen together. A search with few matches walks all
+/// of history (0.6–0.76 s on a 13k-commit repo, measured), and the frontend
+/// discards a superseded one's result — so a newer request kills it.
+struct Searches {
+    /// The newest request seen: (frontend sequence number, key). Requests run on
+    /// parallel workers, so arrival order isn't request order; the frontend's is.
+    latest: (u64, String),
+    /// Running searches, keyed by repo + query.
+    running: Vec<(String, Child)>,
+}
+static SEARCHES: Mutex<Searches> = Mutex::new(Searches { latest: (0, String::new()), running: Vec::new() });
 
-    // Separate call keeps file parsing simple (no interleaving with the format).
+/// Returned for a search a newer request replaced. The frontend has already moved
+/// on and drops it (its live/generation check fails), so no one sees this text.
+const SUPERSEDED: &str = "search superseded";
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// If this is the newest request, kills running searches for anything else. A
+/// refresh or next page of the current search shares its key, so it never kills
+/// it. An older request still runs; it just kills nothing. Nothing is ever refused,
+/// so a reloaded webview whose clock went back loses only cancellation (until its
+/// stamps pass the old ones), never results.
+fn claim(key: &str, seq: u64) {
+    let doomed: Vec<(String, Child)> = {
+        let mut st = lock(&SEARCHES);
+        if seq < st.latest.0 {
+            return;
+        }
+        st.latest = (seq, key.to_string());
+        let (keep, doomed) = std::mem::take(&mut st.running).into_iter().partition(|(k, _)| k == key);
+        st.running = keep;
+        doomed
+    };
+    // Outside the lock: reaping a child stuck in I/O must not block other requests.
+    for (_, mut child) in doomed {
+        let _ = child.kill(); // its owner reads EOF, finds it gone, returns SUPERSEDED
+        let _ = child.wait();
+    }
+}
+
+fn search(repo: &str, args: &[String], key: String) -> Result<String, String> {
+    let mut child = git_cmd(repo, args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run git: {e}"))?;
+    let stderr = drain_stderr(&mut child);
+    let stdout = child.stdout.take();
+    let pid = child.id();
+    // ponytail: a newer request that claimed just before this push misses this
+    // child; it then runs to completion and its result is discarded.
+    lock(&SEARCHES).running.push((key.clone(), child));
+    let mut out = Vec::new();
+    if let Some(mut s) = stdout {
+        let _ = s.read_to_end(&mut out);
+    }
+    let mine = {
+        let mut st = lock(&SEARCHES);
+        let at = st.running.iter().position(|(k, c)| c.id() == pid && *k == key);
+        at.map(|i| st.running.swap_remove(i).1)
+    };
+    let Some(mut child) = mine else {
+        return Err(SUPERSEDED.to_string()); // killed (and reaped) by claim
+    };
+    let status = child.wait().map_err(|e| e.to_string())?;
+    finish(status, &out, &stderr.join().unwrap_or_default(), false).map(|(o, _)| o)
+}
+
+pub fn get_commit(repo: &str, hash: &str) -> Result<CommitDetail, String> {
+    // One spawn for metadata and file list: SHOW_FORMAT ends in a NUL, after which
+    // git prints the --name-status lines.
     // --diff-merges=first-parent: plain `git show` uses the combined diff for
     // merges, which lists (almost) no files; the diff vs the first parent is
     // what the detail panel should show. No effect on non-merge commits.
     // ponytail: line-based parse. core.quotepath=false (see git_full) gives
     // verbatim non-ASCII paths, but git still escapes control characters, so a
     // filename containing a newline still breaks this — pass -z if that shows up.
-    let names = git(
+    let out = git(
         repo,
-        &["show", "--name-status", "--diff-merges=first-parent", "--format=", hash],
+        &[
+            "show",
+            "--name-status",
+            "--diff-merges=first-parent",
+            &format!("--format={SHOW_FORMAT}"),
+            hash,
+        ],
     )?;
-    let files = names
+    let f: Vec<&str> = out.splitn(9, '\u{0}').collect();
+    if f.len() < 9 {
+        return Err("unexpected git show output".to_string());
+    }
+    let commit = CommitInfo {
+        hash: f[0].to_string(),
+        parents: f[1].split_whitespace().map(String::from).collect(),
+        subject: f[2].to_string(),
+        timestamp: f[3].parse().map_err(|_| "unexpected git show output".to_string())?,
+        refs: clean_refs(f[4]),
+    };
+    let (author_name, author_email) = (f[5].to_string(), f[6].to_string());
+    let body = f[7].trim_end().to_string();
+    let files = f[8]
         .lines()
         .filter(|l| !l.trim().is_empty())
         .filter_map(|l| {
@@ -472,7 +799,7 @@ pub fn get_commit(repo: &str, hash: &str) -> Result<CommitDetail, String> {
         })
         .collect();
 
-    Ok(CommitDetail { commit, body, files })
+    Ok(CommitDetail { commit, author_name, author_email, body, files })
 }
 
 pub fn get_status(repo: &str) -> Result<WorkingStatus, String> {
@@ -487,7 +814,7 @@ pub fn get_status(repo: &str) -> Result<WorkingStatus, String> {
 // --no-index; fine for this macOS app.
 pub fn diff_file(repo: &str, path: &str, staged: bool, untracked: bool) -> Result<String, String> {
     if untracked {
-        return git_ok(repo, &["diff", "--no-index", "--", "/dev/null", path], true);
+        return git_capped(repo, &["diff", "--no-index", "--", "/dev/null", path], true);
     }
     let mut args = vec!["diff"];
     if staged {
@@ -496,7 +823,7 @@ pub fn diff_file(repo: &str, path: &str, staged: bool, untracked: bool) -> Resul
     let spec = literal(path);
     args.push("--");
     args.push(&spec);
-    git(repo, &args)
+    git_capped(repo, &args, false)
 }
 
 /// Unified diff for one path as changed by a commit (vs its first parent).
@@ -504,9 +831,10 @@ pub fn diff_file(repo: &str, path: &str, staged: bool, untracked: bool) -> Resul
 /// merge diffs consistent with the file list from `get_commit`.
 pub fn diff_commit_file(repo: &str, hash: &str, path: &str) -> Result<String, String> {
     let spec = literal(path);
-    git(
+    git_capped(
         repo,
         &["show", "--format=", "--diff-merges=first-parent", hash, "--", &spec],
+        false,
     )
 }
 
@@ -662,6 +990,7 @@ pub fn resolve_toplevel(path: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn track_parses_all_shapes() {
@@ -709,13 +1038,11 @@ mod tests {
 
     #[test]
     fn log_line_parses() {
-        let line = "abc123\u{0}p1 p2\u{0}Merge stuff\u{0}Ada\u{0}ada@x.io\u{0}1700000001\u{0}HEAD -> main, origin/main, tag: v1.0";
+        let line = "abc123\u{0}p1 p2\u{0}Merge stuff\u{0}1700000001\u{0}HEAD -> main, origin/main, tag: v1.0";
         let c = parse_log_line(line).unwrap();
         assert_eq!(c.hash, "abc123");
         assert_eq!(c.parents, vec!["p1", "p2"]);
         assert_eq!(c.subject, "Merge stuff");
-        assert_eq!(c.author_name, "Ada");
-        assert_eq!(c.author_email, "ada@x.io");
         assert_eq!(c.timestamp, 1700000001);
         assert_eq!(c.refs, vec!["main", "origin/main", "tag:v1.0"]);
     }
@@ -797,16 +1124,16 @@ mod tests {
     #[test]
     fn detached_head_is_kept_as_a_ref() {
         // %D emits a bare "HEAD" only when detached — the only marker the UI gets
-        let line = "abc\u{0}p1\u{0}s\u{0}A\u{0}a@x.io\u{0}1700000003\u{0}HEAD, tag: v2";
+        let line = "abc\u{0}p1\u{0}s\u{0}1700000003\u{0}HEAD, tag: v2";
         assert_eq!(parse_log_line(line).unwrap().refs, vec!["HEAD", "tag:v2"]);
         // attached HEAD is unchanged: "HEAD -> main" still collapses to "main"
-        let line = "abc\u{0}p1\u{0}s\u{0}A\u{0}a@x.io\u{0}1700000003\u{0}HEAD -> main";
+        let line = "abc\u{0}p1\u{0}s\u{0}1700000003\u{0}HEAD -> main";
         assert_eq!(parse_log_line(line).unwrap().refs, vec!["main"]);
     }
 
     #[test]
     fn bad_timestamp_is_dropped_not_faked() {
-        let line = "abc\u{0}p1\u{0}s\u{0}A\u{0}a@x.io\u{0}not-a-date\u{0}";
+        let line = "abc\u{0}p1\u{0}s\u{0}not-a-date\u{0}";
         assert!(parse_log_line(line).is_none());
         let line = " \u{0}main\u{0}\u{0}\u{0}\u{0}subject"; // empty committerdate
         assert!(parse_for_each_ref_line(line, false).is_none());
@@ -862,7 +1189,7 @@ mod tests {
 
     #[test]
     fn log_line_no_refs() {
-        let line = "def\u{0}\u{0}subject only\u{0}Bob\u{0}bob@x.io\u{0}1700000002\u{0}";
+        let line = "def\u{0}\u{0}subject only\u{0}1700000002\u{0}";
         let c = parse_log_line(line).unwrap();
         assert!(c.parents.is_empty());
         assert!(c.refs.is_empty());
@@ -891,6 +1218,193 @@ mod tests {
 
         assert_eq!(ws[3].branch.as_deref(), Some("wip"));
         assert!(ws[3].locked);
+    }
+
+    /// Throwaway repo under the temp dir; `git` panics on failure.
+    fn scratch_repo(name: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("bv-git-test-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = dir.to_string_lossy().into_owned();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@x.io"],
+            &["config", "user.name", "T"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            git(&repo, args).unwrap();
+        }
+        repo
+    }
+
+    fn commit(repo: &str, file: &str, body: &str, msg: &str) {
+        std::fs::write(std::path::Path::new(repo).join(file), body).unwrap();
+        git(repo, &["add", "."]).unwrap();
+        git(repo, &["commit", "-q", "-m", msg]).unwrap();
+    }
+
+    #[test]
+    fn ahead_behind_matches_track_cold_and_cached() {
+        let repo = scratch_repo("ahead-behind");
+        commit(&repo, "a", "1", "base");
+        git(&repo, &["branch", "up"]).unwrap();
+        commit(&repo, "a", "2", "main 1");
+        commit(&repo, "a", "3", "main 2");
+        git(&repo, &["checkout", "-q", "up"]).unwrap();
+        commit(&repo, "b", "1", "up 1");
+        git(&repo, &["checkout", "-q", "main"]).unwrap();
+        git(&repo, &["branch", "--set-upstream-to=up"]).unwrap(); // a local upstream
+
+        // Ground truth: the slow %(upstream:track) path.
+        let tracked = git(&repo, &["for-each-ref", &format!("--format={REF_FORMAT}"), "refs/heads/main"]).unwrap();
+        let truth = parse_for_each_ref_line(tracked.trim_end(), false).unwrap();
+        assert_eq!((truth.ahead, truth.behind), (2, 1));
+
+        for pass in ["cold", "cached"] {
+            let bs = get_branches(&repo, true).unwrap();
+            let main = bs.iter().find(|b| b.name == "main").unwrap();
+            assert_eq!((main.ahead, main.behind), (2, 1), "{pass}");
+            assert_eq!(main.upstream.as_deref(), Some("up"), "{pass}");
+            assert!(main.is_current, "{pass}");
+            let up = bs.iter().find(|b| b.name == "up").unwrap();
+            assert_eq!((up.ahead, up.behind), (0, 0), "{pass}: no upstream of its own");
+        }
+        assert!(AHEAD_BEHIND.lock().unwrap().values().any(|&v| v == (2, 1)));
+    }
+
+    /// ahead/behind of every local branch as the slow %(upstream:track) path sees it.
+    fn truth(repo: &str) -> Vec<(String, u32, u32)> {
+        let out = git(repo, &["for-each-ref", &format!("--format={REF_FORMAT}"), "refs/heads"]).unwrap();
+        out.lines().filter_map(|l| parse_for_each_ref_line(l, false)).map(|b| (b.name, b.ahead, b.behind)).collect()
+    }
+    fn shown(repo: &str) -> Vec<(String, u32, u32)> {
+        get_branches(repo, false).unwrap().into_iter().map(|b| (b.name, b.ahead, b.behind)).collect()
+    }
+
+    #[test]
+    fn ahead_behind_bulk_single_and_shallow_paths_match_track() {
+        // A single test: the cache is process-wide.
+        let repo = scratch_repo("ab-paths");
+        commit(&repo, "a", "1", "base");
+        git(&repo, &["branch", "up"]).unwrap();
+        commit(&repo, "a", "2", "main 1");
+        for i in 0..12 {
+            // 12 tracked branches: more misses than MAX_SINGLE_COUNTS → bulk path
+            git(&repo, &["branch", &format!("b{i}"), "main"]).unwrap();
+            git(&repo, &["branch", &format!("--set-upstream-to=up"), &format!("b{i}")]).unwrap();
+        }
+        assert_eq!(shown(&repo), truth(&repo), "cold: bulk path");
+        assert_eq!(shown(&repo), truth(&repo), "warm: all cached");
+        git(&repo, &["checkout", "-q", "b3"]).unwrap();
+        commit(&repo, "c", "1", "b3 moves");
+        git(&repo, &["checkout", "-q", "up"]).unwrap();
+        commit(&repo, "d", "1", "upstream moves"); // every pair changes...
+        git(&repo, &["checkout", "-q", "main"]).unwrap();
+        assert_eq!(shown(&repo), truth(&repo), "after upstream moved: bulk again");
+        git(&repo, &["checkout", "-q", "b5"]).unwrap();
+        commit(&repo, "e", "1", "b5 moves"); // ...but here only one does
+        assert_eq!(shown(&repo), truth(&repo), "one moved: per-pair path");
+
+        // Shallow clone: the same commit pair has different counts there (2/3 in
+        // full, 1/1 at depth 1), so a pair cached from the full repo must not be used.
+        git(&repo, &["checkout", "-q", "-b", "deep", "up"]).unwrap();
+        commit(&repo, "g", "1", "deep 1");
+        commit(&repo, "g", "2", "deep 2");
+        git(&repo, &["checkout", "-q", "-b", "deepup", "up"]).unwrap();
+        for i in 1..=3 {
+            commit(&repo, "h", &i.to_string(), "deepup");
+        }
+        git(&repo, &["checkout", "-q", "main"]).unwrap();
+        git(&repo, &["branch", "--set-upstream-to=deepup", "deep"]).unwrap();
+        assert!(shown(&repo).contains(&("deep".into(), 2, 3)), "full repo caches 2/3");
+        let shallow = std::env::temp_dir().join("bv-git-test-ab-shallow");
+        let _ = std::fs::remove_dir_all(&shallow);
+        let url = format!("file://{repo}");
+        let sh = shallow.to_string_lossy().into_owned();
+        Command::new("git").args(["clone", "-q", "--depth", "1", "--no-single-branch", &url, &sh]).output().unwrap();
+        git(&sh, &["branch", "-q", "--track", "deep", "origin/deep"]).unwrap();
+        git(&sh, &["branch", "--set-upstream-to=origin/deepup", "deep"]).unwrap();
+        assert!(is_shallow(&sh));
+        assert!(truth(&sh).contains(&("deep".into(), 1, 1)), "depth 1 sees one commit each side");
+        assert_eq!(shown(&sh), truth(&sh), "shallow");
+        git(&sh, &["fetch", "-q", "--unshallow"]).unwrap();
+        assert_eq!(shown(&sh), truth(&sh), "after unshallow");
+    }
+
+    #[test]
+    fn only_a_newer_request_kills_other_searches() {
+        let sleeper = || Command::new("sleep").arg("30").spawn().unwrap();
+        let (a, b, c) = ("t\nquery a", "t\nquery b", "t\nquery c");
+        let base = 1u64 << 50; // above any real sequence
+        claim(a, base + 10);
+        let pid = {
+            let child = sleeper();
+            let pid = child.id();
+            lock(&SEARCHES).running.push((a.to_string(), child));
+            pid
+        };
+        let running = |pid: u32| lock(&SEARCHES).running.iter().any(|(_, c)| c.id() == pid);
+        claim(b, base + 5);
+        assert!(running(pid), "an older request for another query kills nothing");
+        claim(a, base + 12);
+        assert!(running(pid), "a newer request for the same query keeps it");
+        claim(c, base + 20);
+        assert!(!running(pid), "a newer request for another query kills it");
+        // and it was reaped: no such process any more
+        let alive = Command::new("kill").args(["-0", &pid.to_string()]).status().unwrap().success();
+        assert!(!alive, "killed search was reaped");
+    }
+
+    #[test]
+    fn noisy_stderr_does_not_stall_a_diff() {
+        let repo = scratch_repo("noisy-stderr");
+        commit(&repo, "f", "1\n", "one");
+        std::fs::write(std::path::Path::new(&repo).join("f"), "2\n").unwrap();
+        // An external diff that writes far more than a pipe holds to stderr first.
+        let tool = std::path::Path::new(&repo).join(".git/noisy-diff.sh");
+        std::fs::write(&tool, "#!/bin/sh\nhead -c 1000000 /dev/zero | tr '\\0' x >&2\necho changed\n").unwrap();
+        Command::new("chmod").arg("+x").arg(&tool).output().unwrap();
+        git(&repo, &["config", "diff.external", &tool.to_string_lossy()]).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let r = repo.clone();
+        std::thread::spawn(move || tx.send(diff_file(&r, "f", false, false)));
+        let out = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("diff stalled");
+        assert!(out.unwrap().contains("changed"));
+    }
+
+    #[test]
+    fn diffs_are_capped_and_marked() {
+        let repo = scratch_repo("capped-diff");
+        commit(&repo, "small", "x\n", "small");
+        let big: String = (0..5000).map(|i| format!("line {i}\n")).collect();
+        commit(&repo, "big", &big, "big");
+        let hash = git(&repo, &["rev-parse", "HEAD"]).unwrap();
+
+        let d = diff_commit_file(&repo, hash.trim(), "big").unwrap();
+        assert_eq!(d.lines().count(), DIFF_MAX_LINES + 1);
+        assert_eq!(d.lines().last(), Some(DIFF_TRUNCATED));
+
+        let first = git(&repo, &["rev-list", "--max-parents=0", "HEAD"]).unwrap();
+        let small = diff_commit_file(&repo, first.trim(), "small").unwrap();
+        assert!(small.contains("+x") && !small.contains(DIFF_TRUNCATED));
+
+        // One minified line: the byte cap, not the line cap, has to stop it.
+        std::fs::write(std::path::Path::new(&repo).join("min.js"), "a".repeat(2 << 20)).unwrap();
+        let d = diff_file(&repo, "min.js", false, true).unwrap();
+        assert!(d.len() < (DIFF_MAX_BYTES as usize) + 100 && d.ends_with(DIFF_TRUNCATED));
+    }
+
+    #[test]
+    fn commit_detail_is_one_show() {
+        let repo = scratch_repo("detail");
+        commit(&repo, "f.txt", "1", "subject line\n\nbody text");
+        let hash = git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        let d = get_commit(&repo, hash.trim()).unwrap();
+        assert_eq!(d.commit.subject, "subject line");
+        assert_eq!(d.body, "body text");
+        assert_eq!((d.author_name.as_str(), d.author_email.as_str()), ("T", "t@x.io"));
+        assert_eq!(d.files.len(), 1);
+        assert_eq!((d.files[0].status.as_str(), d.files[0].path.as_str()), ("A", "f.txt"));
     }
 
     #[test]

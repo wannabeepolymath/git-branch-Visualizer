@@ -1,4 +1,4 @@
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useState, type MouseEvent, type ReactNode } from "react";
 import {
   checkout,
   createBranch,
@@ -55,7 +55,12 @@ function Group({
   );
 }
 
-export function BranchPane({
+// Memoized: App re-renders on every search keystroke, sidebar-drag mousemove and
+// toast, and this list builds a row per branch (no virtualization). Every prop App
+// passes is stable unless its data actually changed.
+// ponytail: not virtualized; renders only on real changes now — window it if the
+// filter ever lags on thousands of branches.
+export const BranchPane = memo(function BranchPane({
   repoId,
   branches,
   worktrees,
@@ -82,6 +87,9 @@ export function BranchPane({
   selectedRefs: string[];
   onSelect: (ref: string | null, additive: boolean) => void;
   showRemoteDefault: boolean;
+  /** Unused here; changing it re-renders the list so relative times ("3h") stay
+   *  current when a refresh (e.g. reopening the window) finds no branch changed. */
+  refreshKey: number;
   onToast: (msg: string) => void;
   onChanged: () => void;
 }) {
@@ -304,13 +312,14 @@ export function BranchPane({
               open={openLocal}
               onToggle={() => setOpenLocal((o) => !o)}
             >
-              {local.length === 0 ? (
-                <div className="px-2 py-1 text-[11px] text-faint">
-                  {f ? "No matches" : "No local branches"}
-                </div>
-              ) : (
-                local.map(row)
-              )}
+              {openLocal &&
+                (local.length === 0 ? (
+                  <div className="px-2 py-1 text-[11px] text-faint">
+                    {f ? "No matches" : "No local branches"}
+                  </div>
+                ) : (
+                  local.map(row)
+                ))}
             </Group>
 
             <Group
@@ -319,13 +328,14 @@ export function BranchPane({
               open={openRemote}
               onToggle={() => setOpenRemote((o) => !o)}
             >
-              {remote.length === 0 ? (
-                <div className="px-2 py-1 text-[11px] text-faint">
-                  {f ? "No matches" : "No remote branches"}
-                </div>
-              ) : (
-                remote.map(row)
-              )}
+              {openRemote &&
+                (remote.length === 0 ? (
+                  <div className="px-2 py-1 text-[11px] text-faint">
+                    {f ? "No matches" : "No remote branches"}
+                  </div>
+                ) : (
+                  remote.map(row)
+                ))}
             </Group>
           </>
         )}
@@ -411,4 +421,4 @@ export function BranchPane({
         })()}
     </div>
   );
-}
+});

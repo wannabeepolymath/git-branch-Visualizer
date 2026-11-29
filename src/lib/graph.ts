@@ -21,6 +21,8 @@ export interface GraphRow {
 export interface GraphLayout {
   rows: GraphRow[];
   maxLanes: number;
+  /** Lane state after the last row: what each lane waits for. Lets a longer list continue from here. */
+  lanes: (string | null)[];
 }
 
 import type { ThemeName } from "./ipc";
@@ -42,11 +44,16 @@ export function laneColor(lane: number, theme: ThemeName = "midnight"): string {
   return p[lane % p.length];
 }
 
-export function layoutGraph(commits: readonly GraphCommit[]): GraphLayout {
+/**
+ * `prev` continues an earlier layout of a prefix of `commits` (the next page was
+ * appended) instead of starting over: a page past 5,000 commits re-laid out the
+ * whole list, 20–40 ms each (measured). The caller guarantees the prefix matches.
+ */
+export function layoutGraph(commits: readonly GraphCommit[], prev?: GraphLayout): GraphLayout {
   // lanes[j] = the commit hash this lane is waiting for (its next node), or null if free.
-  const lanes: (string | null)[] = [];
-  const rows: GraphRow[] = [];
-  let maxLanes = 0;
+  const lanes: (string | null)[] = prev ? [...prev.lanes] : [];
+  const rows: GraphRow[] = prev ? [...prev.rows] : [];
+  let maxLanes = prev?.maxLanes ?? 0;
 
   const firstFree = (): number => {
     const i = lanes.indexOf(null);
@@ -55,7 +62,8 @@ export function layoutGraph(commits: readonly GraphCommit[]): GraphLayout {
     return lanes.length - 1;
   };
 
-  for (const c of commits) {
+  for (let i = rows.length; i < commits.length; i++) {
+    const c = commits[i];
     const activeBefore = lanes.map((h) => h !== null);
 
     // Every lane waiting for this commit is a child edge coming in from above.
@@ -101,5 +109,5 @@ export function layoutGraph(commits: readonly GraphCommit[]): GraphLayout {
     while (lanes.length > 0 && lanes[lanes.length - 1] === null) lanes.pop();
   }
 
-  return { rows, maxLanes };
+  return { rows, maxLanes, lanes };
 }

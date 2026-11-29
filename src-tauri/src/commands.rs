@@ -5,7 +5,7 @@
 // only if a git call is ever measured to starve the executor.
 
 use crate::git;
-use crate::state::{self, AppState, RepoInfo, Settings};
+use crate::state::{AppState, RepoInfo, Settings};
 use crate::watcher;
 use std::path::Path;
 use tauri::{AppHandle, State};
@@ -13,17 +13,17 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-/// Persist the current settings snapshot to disk.
+/// Persist the current settings to disk.
 fn save(state: &AppState) -> Result<(), String> {
-    let snap = state.snapshot()?;
-    state::persist(&state.config_path, &snap)
+    state.save()
 }
 
 /// Working directory a worktree-sensitive command should run in. `None`/empty →
 /// the repo's main path. Otherwise the path is validated to be a worktree of this
 /// repo (shares its common git dir) before being trusted as a cwd.
-// ponytail: two extra `rev-parse` calls per routed action for validation; cache the
-// worktree set in AppState only if it ever profiles hot.
+// ponytail: two `rev-parse` spawns per routed action, re-checked every time on
+// purpose: a cached answer would trust a path later reused by another repo, and
+// discard would then destroy work there.
 fn work_dir(
     state: &AppState,
     repo_id: &str,
@@ -94,10 +94,14 @@ pub fn get_platform_info() -> PlatformInfo {
     }
 }
 
+// Commands that persist settings are `async` so they run on the tokio pool: a
+// plain `fn` command runs on the macOS main (UI) thread, and a save ends in a
+// full disk flush (F_FULLFSYNC): 8 ms median, 167 ms worst, measured.
+// The global-shortcut plugin hops to the main thread for registration itself.
 #[tauri::command]
-pub fn update_settings(
+pub async fn update_settings(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     settings: Settings,
 ) -> Result<Settings, String> {
     let old = state.snapshot()?;
@@ -131,7 +135,15 @@ pub fn update_settings(
         }
     }
 
-    *state.settings.lock().map_err(|e| e.to_string())? = settings;
+    {
+        // The repo list and active repo belong to add/remove/set_active_repo. This
+        // command now runs in parallel with them, and its blob was read before they
+        // ran — writing those two fields back would undo a removal or a switch.
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        let (repos, active) = (std::mem::take(&mut s.repos), s.active_repo_id.take());
+        *s = settings;
+        (s.repos, s.active_repo_id) = (repos, active);
+    }
     save(&state)?;
     state.snapshot()
 }
@@ -170,7 +182,6 @@ pub async fn pick_repo_folder(app: AppHandle) -> Result<Option<String>, String> 
 
 #[tauri::command]
 pub async fn add_repo(
-    app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<RepoInfo, String> {
@@ -201,8 +212,7 @@ pub async fn add_repo(
             s.active_repo_id = Some(id.clone());
         }
     }
-    save(&state)?;
-    let _ = watcher::start(&app, &state, &id, &toplevel); // best-effort
+    save(&state)?; // no watcher here: only the active repo is watched (`watcher::ensure`)
 
     let info = state
         .settings
@@ -216,8 +226,9 @@ pub async fn add_repo(
     Ok(info)
 }
 
+/// Returns the updated settings, saving the frontend a `get_settings` round trip.
 #[tauri::command]
-pub fn remove_repo(state: State<AppState>, repo_id: String) -> Result<(), String> {
+pub async fn remove_repo(state: State<'_, AppState>, repo_id: String) -> Result<Settings, String> {
     {
         let mut s = state.settings.lock().map_err(|e| e.to_string())?;
         s.repos.retain(|r| r.id != repo_id);
@@ -226,19 +237,32 @@ pub fn remove_repo(state: State<AppState>, repo_id: String) -> Result<(), String
         }
     }
     watcher::stop(&state, &repo_id);
-    save(&state)
+    save(&state)?;
+    state.snapshot()
 }
 
+/// Returns the updated settings, saving the frontend a `get_settings` round trip.
+/// Moves the (single) repo watcher to the new active repo.
 #[tauri::command]
-pub fn set_active_repo(state: State<AppState>, repo_id: String) -> Result<(), String> {
-    {
+pub async fn set_active_repo(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    repo_id: String,
+) -> Result<Settings, String> {
+    let path = {
         let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-        if !s.repos.iter().any(|r| r.id == repo_id) {
-            return Err(format!("repo not found: {repo_id}"));
-        }
-        s.active_repo_id = Some(repo_id);
-    }
-    save(&state)
+        let path = s
+            .repos
+            .iter()
+            .find(|r| r.id == repo_id)
+            .map(|r| r.path.clone())
+            .ok_or_else(|| format!("repo not found: {repo_id}"))?;
+        s.active_repo_id = Some(repo_id.clone());
+        path
+    };
+    watcher::ensure(&app, &state, &repo_id, &path);
+    save(&state)?;
+    state.snapshot()
 }
 
 #[tauri::command]
@@ -248,8 +272,8 @@ pub async fn get_branches(
     repo_id: String,
 ) -> Result<Vec<git::BranchInfo>, String> {
     let path = state.repo_path(&repo_id)?;
-    // Retry a watcher that failed to start (repo was unreachable at launch) — this
-    // runs on every refresh, so the repo starts emitting events as soon as it's back.
+    // Runs on every refresh: starts the active repo's watcher at launch, and retries
+    // one that failed to start (repo unreachable then). A no-op for any other repo.
     watcher::ensure(&app, &state, &repo_id, &path);
     let show_remotes = state.snapshot()?.show_remote_branches;
     git::get_branches(&path, show_remotes)
@@ -292,9 +316,10 @@ pub async fn get_log(
     skip: u32,
     limit: u32,
     query: String,
+    seq: u64,
 ) -> Result<Vec<git::CommitInfo>, String> {
     let path = state.repo_path(&repo_id)?;
-    git::get_log(&path, &refs, skip, limit, &query)
+    git::get_log(&path, &refs, skip, limit, &query, seq)
 }
 
 #[tauri::command]

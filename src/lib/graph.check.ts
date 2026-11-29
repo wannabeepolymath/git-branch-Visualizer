@@ -68,4 +68,17 @@ const c = (hash: string, ...parents: string[]): GraphCommit => ({ hash, parents 
   eq(maxLanes, 2, "dangling: two lanes");
 }
 
+// 5. Continuing from a prefix's layout gives exactly the from-scratch layout.
+{
+  const all = [
+    c("t", "a", "x", "y"), c("x"), c("w", "y"), c("m", "a", "zzz"), c("y", "a"), c("a", "b"), c("b"),
+  ];
+  const full = layoutGraph(all);
+  for (let cut = 0; cut <= all.length; cut++) {
+    const head = layoutGraph(all.slice(0, cut));
+    eq(layoutGraph(all, head), full, `incremental: continuing after ${cut} rows matches`);
+    eq(head.rows.length, cut, `incremental: prefix layout is left untouched (${cut})`);
+  }
+}
+
 console.log("graph.check: all assertions passed");

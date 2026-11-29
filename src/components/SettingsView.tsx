@@ -822,9 +822,9 @@ export function SettingsView({
           danger
           onClose={() => setRemoveTarget(null)}
           onConfirm={async () => {
-            await removeRepo(removeTarget.repo.id);
+            const next = await removeRepo(removeTarget.repo.id);
             onToast(`Removed ${removeTarget.repo.name}`);
-            onSettingsChange(await getSettings());
+            onSettingsChange(next);
           }}
         />
       )}

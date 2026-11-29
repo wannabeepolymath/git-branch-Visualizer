@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -11,6 +12,7 @@ import {
 import {
   checkout,
   createBranch,
+  DIFF_TRUNCATED,
   diffCommitFile,
   diffFile,
   discardFiles,
@@ -25,7 +27,7 @@ import {
   type ThemeName,
   type WorkingStatus,
 } from "../lib/ipc";
-import { laneColor, layoutGraph, type GraphRow } from "../lib/graph";
+import { laneColor, layoutGraph, type GraphLayout, type GraphRow } from "../lib/graph";
 import { relTime } from "../lib/relTime";
 import { ContextMenu, PromptPopover, type MenuItem } from "./ContextMenu";
 
@@ -34,6 +36,16 @@ const LANE_W = 12;
 const DETAIL_H = 236;
 const OVERSCAN = 8;
 const MAX_RAIL_LANES = 8; // rail column stops growing past this; extra lanes clip
+
+const NO_LAYOUT: GraphLayout = { rows: [], maxLanes: 0, lanes: [] };
+
+/** Same commits, same decorations — all a refresh can change about a hash. */
+function sameCommits(a: CommitInfo[], b: CommitInfo[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((c, i) => c.hash === b[i].hash && c.refs.join("\n") === b[i].refs.join("\n"))
+  );
+}
 
 function railX(lane: number): number {
   return 6 + lane * LANE_W;
@@ -216,6 +228,7 @@ function ActBtn({
 }
 
 function diffLineClass(ln: string): string {
+  if (ln === DIFF_TRUNCATED) return "text-faint";
   if (ln.startsWith("@@")) return "text-accent";
   if (ln.startsWith("+++") || ln.startsWith("---")) return "text-faint";
   if (/^(diff |index |new file|deleted file|rename |similarity |Binary )/.test(ln))
@@ -225,30 +238,26 @@ function diffLineClass(ln: string): string {
   return "text-muted";
 }
 
-const DIFF_CAP = 600; // lines rendered before truncation
-
+// The backend sends at most 600 lines, ending in DIFF_TRUNCATED when it cut more.
 function DiffView({ text }: { text: string | null }) {
   if (text === null)
     return <div className="py-1 pl-5 text-[11px] text-faint">Loading diff…</div>;
   if (text.trim() === "")
     return <div className="py-1 pl-5 text-[11px] text-faint">No textual changes</div>;
-  const lines = text.split("\n");
-  const shown = lines.slice(0, DIFF_CAP);
   return (
     <pre className="mt-0.5 mb-1 ml-5 overflow-x-auto rounded border border-edge bg-surface px-2 py-1 font-mono text-[10.5px] leading-[15px] select-text">
-      {shown.map((ln, i) => (
+      {text.split("\n").map((ln, i) => (
         <div key={i} className={diffLineClass(ln)}>
           {ln || " "}
         </div>
       ))}
-      {lines.length > DIFF_CAP && (
-        <div className="text-faint">… diff truncated ({lines.length - DIFF_CAP} more lines)</div>
-      )}
     </pre>
   );
 }
 
-function DetailPanel({
+// Memoized (as is WorkingChanges): the list re-renders as it scrolls, and these
+// render every file row and any open 600-line diff. Their props are stable.
+const DetailPanel = memo(function DetailPanel({
   top,
   repoId,
   detail,
@@ -343,7 +352,7 @@ function DetailPanel({
       )}
     </div>
   );
-}
+});
 
 /**
  * Pinned, expandable working-tree panel: staged (index) and unstaged (worktree +
@@ -352,7 +361,7 @@ function DetailPanel({
  * Refetches on repo change, external refresh, and each time it's opened — the
  * .git watcher misses raw file edits, so opening acts as a manual refresh.
  */
-function WorkingChanges({
+const WorkingChanges = memo(function WorkingChanges({
   repoId,
   worktreePath,
   refreshKey,
@@ -371,6 +380,7 @@ function WorkingChanges({
   const [open, setOpen] = useState(false);
   const [openDiff, setOpenDiff] = useState<string | null>(null); // "s:path" / "u:path"
   const [diffText, setDiffText] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   // A codebase-affecting action is armed and awaiting tick/cross confirmation.
   // Only one at a time; `run` carries the intent, `label` names it, `danger` reddens the tick.
   const [pending, setPending] = useState<{
@@ -389,11 +399,14 @@ function WorkingChanges({
   const targetRef = useRef(target);
   targetRef.current = target;
 
+  // Latest load wins: two refreshes of one target can finish out of order.
+  const loadSeq = useRef(0);
   const load = useCallback(() => {
     const t = targetRef.current;
+    const seq = ++loadSeq.current;
     getStatus(repoId, worktreePath)
       .then((s) => {
-        if (targetRef.current === t) setStatus(s);
+        if (targetRef.current === t && loadSeq.current === seq) setStatus(s);
       })
       .catch((e: unknown) => onToast(String(e)));
   }, [repoId, worktreePath, onToast]);
@@ -440,17 +453,24 @@ function WorkingChanges({
     setOpenDiff(null);
     setDiffText(null);
     setPending(null);
+    setActionError(null);
   }, [repoId, worktreePath]);
 
   const staged = status?.staged ?? [];
   const unstaged = status?.unstaged ?? [];
   if (staged.length + unstaged.length === 0) return null;
 
-  const act = (p: Promise<void>, ok: string) =>
-    p.then(() => {
+  const act = (p: Promise<void>, ok: string) => {
+    setActionError(null);
+    return p.then(() => {
       onToast(ok);
       onChanged();
-    }).catch((e: unknown) => onToast(String(e)));
+    }).catch((e: unknown) => {
+      const message = String(e);
+      if (targetRef.current === target) setActionError(message);
+      onToast(message);
+    });
+  };
 
   // Confirmation on → arm a tick/cross; off → run the action immediately.
   // Danger actions (discard — irreversible data loss) ALWAYS arm, regardless of
@@ -604,6 +624,11 @@ function WorkingChanges({
       </button>
       {open && (
         <div className="max-h-[360px] overflow-y-auto border-t border-edge bg-panel2 px-3 py-2">
+          {actionError && (
+            <div role="alert" className="mb-2 whitespace-pre-wrap break-words rounded border border-del/30 bg-del/10 px-2 py-1.5 text-[11px] text-del">
+              {actionError}
+            </div>
+          )}
           {staged.length > 0 && (
             <>
               {sectionHeader(
@@ -622,7 +647,8 @@ function WorkingChanges({
                 "all:unstaged",
                 "Unstaged",
                 "Stage all",
-                () => act(stageFiles(repoId, unstaged.map((f) => f.path), worktreePath), "Staged all"),
+                // Stage current changes from the root; cached paths may have disappeared.
+                () => act(stageFiles(repoId, ["."], worktreePath), "Staged all"),
                 staged.length > 0,
               )}
               {unstaged.map((f) => renderFile(f, false))}
@@ -632,9 +658,9 @@ function WorkingChanges({
       )}
     </div>
   );
-}
+});
 
-export function CommitGraph({
+export const CommitGraph = memo(function CommitGraph({
   repoId,
   worktreePath,
   refs,
@@ -660,7 +686,9 @@ export function CommitGraph({
   const [commits, setCommits] = useState<CommitInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [done, setDone] = useState(false);
-  const [scrollTop, setScrollTop] = useState(0);
+  // First row under the viewport's top edge, not raw scrollTop: the list renders
+  // when this changes (every 28 px), not on every scroll event.
+  const [scrollRow, setScrollRow] = useState(0);
   const [viewH, setViewH] = useState(400);
   const [expandedHash, setExpandedHash] = useState<string | null>(null);
   const [detail, setDetail] = useState<CommitDetail | null>(null);
@@ -683,6 +711,10 @@ export function CommitGraph({
   expandedHashRef.current = expandedHash;
   const lenRef = useRef(0);
   lenRef.current = commits.length;
+  const commitsRef = useRef(commits);
+  commitsRef.current = commits;
+  // How deep the user is, for sizing a refresh (rows down to the viewport's bottom).
+  const depthRef = useRef(0);
 
   // Array identity changes each render; a joined key drives the reload effect. \n can't appear in a ref name.
   const refsKey = refs.join("\n");
@@ -696,7 +728,7 @@ export function CommitGraph({
     setLoading(true);
     setExpandedHash(null);
     setDetail(null);
-    setScrollTop(0);
+    setScrollRow(0);
     containerRef.current?.scrollTo(0, 0);
     getLog(repoId, refs, 0, pageSize, query)
       .then((cs) => {
@@ -704,7 +736,9 @@ export function CommitGraph({
         setCommits(cs);
         setDone(cs.length < pageSize);
       })
-      .catch((e: unknown) => onToast(String(e)))
+      .catch((e: unknown) => {
+        if (live) onToast(String(e)); // a superseded search is killed: not news
+      })
       .finally(() => {
         if (live) setLoading(false);
       });
@@ -713,10 +747,16 @@ export function CommitGraph({
     };
   }, [repoId, refsKey, pageSize, query]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // External refresh (repo-changed, branch ops): reload the loaded window in place.
+  // External refresh (repo-changed, branch ops): reload in place, but only as deep
+  // as the user is (rounded up to whole pages) — not every page loaded so far,
+  // which on a deep scroll meant 5,000 commits and 1 MB per refresh. Rows below
+  // are dropped and lazy-load again.
+  const seenRefreshKey = useRef(refreshKey);
   useEffect(() => {
-    if (refreshKey === 0) return;
-    const limit = Math.max(lenRef.current, pageSize);
+    // Mount (incl. returning from Settings): the load effect above already fetches.
+    if (refreshKey === seenRefreshKey.current) return;
+    seenRefreshKey.current = refreshKey;
+    const limit = Math.max(pageSize, Math.ceil(depthRef.current / pageSize) * pageSize);
     let live = true;
     // Deps are [refreshKey] alone, so `live` never trips on a repo/refs switch —
     // only the generation catches a page fetched for the previous target.
@@ -724,10 +764,17 @@ export function CommitGraph({
     getLog(repoId, refs, 0, limit, query)
       .then((cs) => {
         if (!live || gen !== queryGenRef.current) return;
-        setCommits(cs);
         setDone(cs.length < limit);
+        // Unchanged (the usual case): keep the array, so no re-layout or re-render.
+        if (sameCommits(commitsRef.current, cs)) return;
+        // The list may now be shorter: a page in flight was asked for at the old
+        // length and would land past a gap. New generation → it's dropped.
+        queryGenRef.current += 1;
+        setCommits(cs);
       })
-      .catch((e: unknown) => onToast(String(e)));
+      .catch((e: unknown) => {
+        if (live && gen === queryGenRef.current) onToast(String(e));
+      });
     return () => {
       live = false;
     };
@@ -742,7 +789,19 @@ export function CommitGraph({
     return () => ro.disconnect();
   }, []);
 
-  const { rows, maxLanes } = useMemo(() => layoutGraph(commits), [commits]);
+  // Searching hides the rail, and a filtered list's missing parents made this
+  // quadratic: 415 ms per page at 2,000 results (measured). Otherwise a loaded page
+  // continues the previous layout instead of redoing it (loadMore appends).
+  const layoutRef = useRef<{ commits: CommitInfo[]; layout: GraphLayout } | null>(null);
+  const { rows, maxLanes } = useMemo(() => {
+    if (searching) return NO_LAYOUT;
+    const p = layoutRef.current;
+    const n = p?.commits.length ?? 0;
+    const appended = p && n > 0 && n <= commits.length && p.commits[n - 1] === commits[n - 1];
+    const layout = appended ? layoutGraph(commits, p.layout) : layoutGraph(commits);
+    layoutRef.current = { commits, layout };
+    return layout;
+  }, [commits, searching]);
   const fullRailW = maxLanes * LANE_W + 4;
   // User-dragged rail width; null = auto (capped at MAX_RAIL_LANES). Never wider than the graph needs.
   const [railOverride, setRailOverride] = useState<number | null>(() => {
@@ -787,7 +846,9 @@ export function CommitGraph({
           return [...cur, ...next.filter((c) => !seen.has(c.hash))];
         });
       })
-      .catch((e: unknown) => onToast(String(e)))
+      .catch((e: unknown) => {
+        if (gen === queryGenRef.current) onToast(String(e));
+      })
       .finally(() => {
         loadingMoreRef.current = false;
       });
@@ -795,7 +856,7 @@ export function CommitGraph({
 
   const onScroll = (e: UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
-    setScrollTop(el.scrollTop);
+    setScrollRow(Math.floor(el.scrollTop / ROW_H));
     if (el.scrollTop + el.clientHeight > el.scrollHeight - ROW_H * 12) loadMore();
   };
 
@@ -848,6 +909,9 @@ export function CommitGraph({
 
   // ---- virtualization math (single expandable detail panel shifts rows below it)
   const expIdx = expandedHash === null ? -1 : commits.findIndex((c) => c.hash === expandedHash);
+  const scrollTop = scrollRow * ROW_H; // ≤ 1 row above the real top; OVERSCAN covers it
+  // A refresh must keep the expanded commit too, or its panel would vanish.
+  depthRef.current = Math.max(Math.ceil((scrollTop + viewH) / ROW_H) + OVERSCAN, expIdx + 1);
   const detailOffset = expIdx >= 0 ? DETAIL_H : 0;
   const totalH = commits.length * ROW_H + detailOffset + (done ? 0 : ROW_H);
   const rowTop = (i: number) => i * ROW_H + (expIdx >= 0 && i > expIdx ? DETAIL_H : 0);
@@ -857,8 +921,8 @@ export function CommitGraph({
   const visible: ReactNode[] = [];
   for (let i = first; i <= last; i++) {
     const c = commits[i];
-    const row = rows[i];
-    if (!c || !row) break;
+    const row = rows[i]; // undefined while searching (no layout)
+    if (!c) break;
     const isExpanded = i === expIdx;
     const pills = c.refs.slice(0, 2);
     const extraPills = c.refs.length - pills.length;
@@ -872,7 +936,7 @@ export function CommitGraph({
         onClick={() => toggleExpand(c)}
         onContextMenu={(e) => openMenu(e, c)}
       >
-        {searching ? <span className="w-1.5 shrink-0" /> : <Rail row={row} railW={railW} theme={theme} />}
+        {row ? <Rail row={row} railW={railW} theme={theme} /> : <span className="w-1.5 shrink-0" />}
         <span className="min-w-0 flex-1 truncate text-[12px]" title={c.subject}>
           {c.subject}
         </span>
@@ -980,4 +1044,4 @@ export function CommitGraph({
       </div>
     </div>
   );
-}
+});

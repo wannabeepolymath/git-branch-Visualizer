@@ -25,6 +25,9 @@ import { Toast, useToast } from "./components/Toast";
 
 const DEFAULT_SIDEBAR_WIDTH = 168;
 
+// ponytail: JSON compare; ~1 ms for 1,000 branches, far less than re-rendering them.
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [platform, setPlatform] = useState<PlatformInfo | null>(null);
@@ -95,7 +98,14 @@ export default function App() {
     setFocusedWorktree(""); // re-defaults to the new repo's main worktree on next fetch
   }
 
-  const refresh = useCallback(() => setRefreshKey((k) => k + 1), []);
+  // When the last refresh was triggered (unix ms). A watcher event for a change
+  // seen before this is already covered — typically the echo of the app's own
+  // action, which refreshes immediately and then hears its writes 300 ms later.
+  const lastRefreshAt = useRef(0);
+  const refresh = useCallback(() => {
+    lastRefreshAt.current = Date.now();
+    setRefreshKey((k) => k + 1);
+  }, []);
 
   // The worktree the app acts on. Pass undefined when it's the main worktree so
   // backend commands use the repo path directly and skip worktree validation.
@@ -153,7 +163,9 @@ export default function App() {
     getBranches(repoId)
       .then((b) => {
         if (!live) return;
-        setBranches(b);
+        // Keep the old array when nothing changed, so the (memoized) branch list
+        // doesn't re-render on every refresh.
+        setBranches((cur) => (sameJson(cur, b) ? cur : b));
         // Drop refs whose branch is gone (deleted or renamed). Otherwise the graph
         // keeps filtering on a dead name — every refresh fails with a git fatal
         // while still rendering the old commits, and no sidebar row is highlighted
@@ -178,7 +190,7 @@ export default function App() {
     getWorktrees(repoId)
       .then((ws) => {
         if (!live) return;
-        setWorktrees(ws);
+        setWorktrees((cur) => (sameJson(cur, ws) ? cur : ws));
         // Default focus to the registered worktree; self-heal if focus is gone.
         setFocusedWorktree((cur) =>
           ws.some((w) => w.path === cur)
@@ -198,8 +210,18 @@ export default function App() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let dead = false;
-    void onRepoChanged((changedId) => {
-      if (changedId === repoIdRef.current) refresh();
+    void onRepoChanged((changedId, changedAt) => {
+      if (changedId !== repoIdRef.current) return;
+      // Skip the echo of a refresh that already ran: changes seen shortly before it.
+      // Only within a few seconds, and once per refresh — the stamp is the backend's
+      // clock, and after a clock step back a plain `changedAt < lastRefreshAt` would
+      // keep dropping real changes.
+      const lag = lastRefreshAt.current - changedAt;
+      if (lag > 0 && lag < 5000) {
+        lastRefreshAt.current = 0;
+        return;
+      }
+      refresh();
     }).then((f) => {
       if (dead) f();
       else unlisten = f;
@@ -252,8 +274,7 @@ export default function App() {
       const path = await pickRepoFolder();
       if (!path) return;
       const repo = await addRepo(path);
-      await setActiveRepo(repo.id);
-      setSettings(await getSettings());
+      setSettings(await setActiveRepo(repo.id));
       setView("main");
     } catch (e) {
       show(String(e));
@@ -262,11 +283,13 @@ export default function App() {
 
   const switchRepo = useCallback(
     async (id: string) => {
+      // Switch on screen now; the backend persists (a disk flush) in the meantime.
+      setSettings((s) => (s ? { ...s, activeRepoId: id } : s));
       try {
-        await setActiveRepo(id);
-        setSettings(await getSettings());
+        setSettings(await setActiveRepo(id));
       } catch (e) {
         show(String(e));
+        getSettings().then(setSettings, () => {}); // undo the optimistic switch
       }
     },
     [show],
@@ -340,6 +363,7 @@ export default function App() {
                   selectedRefs={selectedRefs}
                   onSelect={selectRef}
                   showRemoteDefault={settings.showRemoteBranches}
+                  refreshKey={refreshKey}
                   onToast={show}
                   onChanged={refresh}
                 />

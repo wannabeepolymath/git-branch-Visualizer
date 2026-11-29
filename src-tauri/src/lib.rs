@@ -159,20 +159,20 @@ pub fn run() {
             {
                 use tauri_plugin_autostart::ManagerExt;
                 if let Ok(enabled) = app.autolaunch().is_enabled() {
-                    let mut s = app_state.settings.lock().unwrap();
-                    if s.launch_at_login != enabled {
+                    let changed = {
+                        let mut s = app_state.settings.lock().unwrap();
+                        let changed = s.launch_at_login != enabled;
                         s.launch_at_login = enabled;
-                        let _ = state::persist(&app_state.config_path, &s);
+                        changed
+                    };
+                    // Not under the settings lock: `save` takes PERSIST, then settings.
+                    if changed {
+                        let _ = app_state.save();
                     }
                 }
             }
-            // Start watchers for every already-registered repo.
-            {
-                let s = app_state.settings.lock().unwrap();
-                for repo in &s.repos {
-                    let _ = watcher::start(app.handle(), &app_state, &repo.id, &repo.path);
-                }
-            }
+            // No watchers yet: the frontend's first branch fetch starts one for the
+            // active repo (`watcher::ensure`), and only that repo is ever watched.
             app.manage(app_state);
 
             // The window is created hidden and popover-shaped (tauri.conf.json).
