@@ -4,7 +4,26 @@
 
 It replaces exactly four assets: the `.dmg`, `Branch.Visualizer_universal.app.tar.gz` (the updater bundle), its `.sig`, and `latest.json`. In `latest.json` only the four `darwin-*` signatures change. The Linux files and the release notes stay as they are.
 
-The release must already exist with all four files. The script refuses to add new ones. See [Releasing a new version](#releasing-a-new-version).
+The script doesn't create tags or releases. See [Before you run it](#before-you-run-it).
+
+## Before you run it
+
+The tag and its GitHub release must exist **before** `bun run release`. Otherwise `check` stops with `release vX.Y.Z not found`.
+
+1. **Bump the version.** Set it in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and the `branch-visualizer` entry in `Cargo.lock`. Then commit and push.
+2. **Create and push the tag.** It must match the version in `tauri.conf.json` exactly, with a leading `v`:
+   ```sh
+   V=$(jq -r .version src-tauri/tauri.conf.json)
+   git tag -a "v$V" -m "Branch Visualizer v$V" && git push origin "v$V"
+   ```
+3. **Make sure the GitHub release for that tag exists** and already has the `.dmg`, `Branch.Visualizer_universal.app.tar.gz`, its `.sig`, and `latest.json`. The tag push starts `.github/workflows/release.yml`, which creates the release when Actions is available. Otherwise, build and create it locally (see [Releasing a new version](#releasing-a-new-version)). If the workflow is running, wait for it to finish; if it ran after this script, it would overwrite the notarized files.
+4. **Confirm both exist:**
+   ```sh
+   git ls-remote --tags origin "v$V"
+   gh release view "v$V" --json assets -q '.assets[].name'
+   ```
+
+`bun run release check` also checks all of this.
 
 ## Publishing
 
