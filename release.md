@@ -1,0 +1,90 @@
+# Publishing a notarized macOS build
+
+`bun run release` builds the universal macOS app on your Mac, signs it with your Developer ID certificate, has Apple notarize it, and staples the result. It then **replaces** the macOS files in the GitHub release for the current version (the version in `src-tauri/tauri.conf.json`). The GitHub Actions release workflow can't produce a notarized build, so this runs locally.
+
+It replaces exactly four assets: the `.dmg`, `Branch.Visualizer_universal.app.tar.gz` (the updater bundle), its `.sig`, and `latest.json`. In `latest.json` only the four `darwin-*` signatures change. The Linux files and the release notes stay as they are.
+
+The release must already exist with all four files. The script refuses to add new ones. See [Releasing a new version](#releasing-a-new-version).
+
+## Publishing
+
+```sh
+cd /path/to/branch-Visualizer
+export APPLE_ID="your@appleid.email"
+export APPLE_TEAM_ID="xxx"
+export APPLE_APP_PASSWORD="xxxx-xxxx-xxxx-xxxx"
+
+bun run release check   # verifies everything, changes nothing
+bun run release yes     # builds, notarizes, uploads
+```
+
+To keep the password out of your shell history, enter it at a prompt instead of the `export` line:
+
+```sh
+read -s "APPLE_APP_PASSWORD?App-specific password: "; export APPLE_APP_PASSWORD; echo
+```
+
+Optional overrides:
+
+| Variable | Default |
+|---|---|
+| `APPLE_SIGNING_IDENTITY` | the `Developer ID Application: … (xxx)` identity in your keychain for `APPLE_TEAM_ID` |
+| `TAURI_SIGNING_PRIVATE_KEY` | contents of `~/.tauri/branch-visualizer.key` |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | empty |
+
+### What `check` verifies
+
+- `package.json` and `tauri.conf.json` have the same version.
+- The signing identity is in the keychain.
+- The `x86_64-apple-darwin` Rust target is installed.
+- `gh` is logged in.
+- The release for `v<version>` exists and has all four assets that will be replaced.
+- Apple accepts your Apple ID, app-specific password and team ID. Nothing is submitted for notarization.
+
+### What `yes` does
+
+It runs every `check` step, then:
+
+1. **Builds** the universal app with `tauri build`. The build signs it with the hardened runtime, notarizes it, staples it, and signs the updater tarball.
+2. **Notarizes and staples the DMG.**
+3. **Verifies** before uploading anything:
+   - Gatekeeper reports `source=Notarized Developer ID` for the app.
+   - The stapled ticket validates on the app, on the DMG, and on the app inside the updater tarball.
+4. **Patches `latest.json`.** It downloads the live file and swaps in the new macOS signature. It aborts if anything other than signatures would change.
+5. **Uploads** the four files with `gh release upload --clobber`.
+6. **Confirms** the live `latest.json` carries the new signature. GitHub's cache can delay this by about a minute.
+
+The script stops at the first failure. Every check runs before the upload, so a failed run leaves the live release untouched.
+
+## Troubleshooting
+
+- **Apple rejects a notarization.** The output includes a submission ID. Fetch Apple's explanation with:
+  ```sh
+  xcrun notarytool log <submission-id> --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+  ```
+- **`E0463` / "the x86_64-apple-darwin target may not be installed".** Homebrew's `rustc` is being picked up instead of rustup's. The script already puts `~/.cargo/bin` first on `PATH`. If this still happens, run `rustup target add x86_64-apple-darwin`.
+- **`check` says the release has no asset named …** The release is missing a file, or the version in `tauri.conf.json` doesn't match the release. Fix the release first; the script won't create new assets.
+- **The confirmation step reports the old signature.** GitHub's CDN is still serving the cached file. Wait a minute, then check:
+  ```sh
+  curl -sL https://github.com/wannabeepolymath/git-branch-Visualizer/releases/latest/download/latest.json | jq .platforms
+  ```
+
+## Notes
+
+- **The version doesn't change.** People who already updated to this version keep their current build. New downloads, and updates from older versions, get the notarized one.
+- **Don't re-run the GitHub "Release" workflow for a version you've published this way.** It would overwrite these files with an un-notarized build.
+- **Pushing to `main` triggers CI.** It currently fails because the GitHub account is locked over billing, which is harmless. The Release workflow runs only on tag pushes.
+
+## Releasing a new version
+
+`bun run release` only replaces the macOS files in an existing release. A new version needs:
+
+1. **Bump the version** in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` (and the `branch-visualizer` entry in `Cargo.lock`). Commit, push, then tag: `git tag -a vX.Y.Z -m "…" && git push origin vX.Y.Z`.
+2. **Create the release with every platform's assets.** Either:
+   - let `.github/workflows/release.yml` do it, once Actions is available again; or
+   - build locally:
+     - macOS: the same `tauri build` with `--config src-tauri/tauri.release.conf.json`.
+     - Linux: in an `ubuntu:22.04` `--platform linux/amd64` container with `APPIMAGE_EXTRACT_AND_RUN=1`.
+
+     Then generate `latest.json` and create the release with `gh release create … --verify-tag --draft`. Check it, then publish it with `gh release edit … --draft=false`.
+3. **Run `bun run release check`, then `bun run release yes`** to swap in the notarized macOS build.
