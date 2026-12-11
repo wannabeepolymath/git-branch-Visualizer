@@ -106,6 +106,9 @@ pub fn run() {
             commands::commit_changes,
             commands::compare_refs,
             commands::diff_range_file,
+            commands::add_worktree,
+            commands::remove_worktree,
+            commands::prune_worktrees,
             commands::get_platform_info,
         ])
         .on_window_event(|window, event| {

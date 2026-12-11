@@ -1164,6 +1164,51 @@ pub fn diff_range_file(repo: &str, base: &str, head: &str, path: &str) -> Result
     git_capped(repo, &["diff", &format!("{}...{}", base.trim(), head.trim()), "--", &spec], false)
 }
 
+// ---- worktree management ----
+
+/// Where a new worktree for `branch` goes: beside the repo, "<repo>-<branch>"
+/// with slashes flattened ("~/code/app" + "feat/x" → "~/code/app-feat-x").
+pub fn worktree_dir_for(repo: &str, branch: &str) -> Result<String, String> {
+    let top = std::path::Path::new(repo);
+    let name = top.file_name().ok_or("repository path has no name")?.to_string_lossy();
+    let parent = top.parent().ok_or("repository path has no parent")?;
+    Ok(parent.join(format!("{name}-{}", branch.replace('/', "-"))).to_string_lossy().into_owned())
+}
+
+/// Check `branch` out in a new worktree beside the repo; it is created from
+/// `from` when no local branch has that name. Returns the new worktree's path.
+pub fn add_worktree(repo: &str, branch: &str, from: &str) -> Result<String, String> {
+    let branch = branch.trim();
+    if branch.is_empty() || branch.starts_with('-') {
+        return Err(format!("not a valid branch name: '{branch}'"));
+    }
+    git(repo, &["check-ref-format", "--branch", branch])
+        .map_err(|_| format!("not a valid branch name: '{branch}'"))?;
+    let dir = worktree_dir_for(repo, branch)?;
+    let exists = git(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok();
+    if exists {
+        git(repo, &["worktree", "add", &dir, branch])?;
+    } else {
+        verify_ref(repo, from)?;
+        git(repo, &["worktree", "add", "-b", branch, &dir, from.trim()])?;
+    }
+    Ok(dir)
+}
+
+/// `git worktree remove`: refuses a worktree with changes or untracked files,
+/// and the main worktree. Nothing is forced.
+pub fn remove_worktree(repo: &str, path: &str) -> Result<(), String> {
+    if !std::path::Path::new(path).is_absolute() {
+        return Err(format!("not a worktree path: {path}"));
+    }
+    git(repo, &["worktree", "remove", path]).map(|_| ())
+}
+
+/// Forget worktrees whose directories are gone.
+pub fn prune_worktrees(repo: &str) -> Result<(), String> {
+    git(repo, &["worktree", "prune"]).map(|_| ())
+}
+
 /// Absolute path to the repository's common git dir — the same for a repo and all
 /// its linked worktrees. Used to check a candidate worktree belongs to a given repo.
 pub fn common_dir(path: &str) -> Result<String, String> {
@@ -1724,5 +1769,31 @@ mod tests {
         assert!(diff_range_file(&repo, "main", "feat", "a").unwrap().contains("+2"));
         assert!(compare(&repo, "main", "--output=/tmp/x").unwrap_err().contains("not a valid ref"));
         assert!(compare(&repo, "main", "nope").unwrap_err().contains("no commit named"));
+    }
+    #[test]
+    fn worktrees_add_existing_or_new_branch_and_remove_only_clean() {
+        let repo = scratch_repo("wt-manage");
+        commit(&repo, "a", "1", "base");
+        git(&repo, &["branch", "existing"]).unwrap();
+        for b in ["existing", "feat/new"] {
+            let _ = std::fs::remove_dir_all(worktree_dir_for(&repo, b).unwrap());
+        }
+        let dir = add_worktree(&repo, "existing", "").unwrap();
+        assert!(dir.ends_with("bv-git-test-wt-manage-existing"), "{dir}");
+        let made = add_worktree(&repo, "feat/new", "main").unwrap();
+        assert!(made.ends_with("bv-git-test-wt-manage-feat-new"), "{made}");
+        let ws = get_worktrees(&repo).unwrap();
+        assert_eq!(ws.iter().filter_map(|w| w.branch.as_deref()).collect::<Vec<_>>(), ["main", "existing", "feat/new"]);
+        assert!(add_worktree(&repo, "--force", "main").is_err());
+        assert!(add_worktree(&repo, "bad..name", "main").is_err());
+
+        std::fs::write(std::path::Path::new(&made).join("junk"), "x").unwrap();
+        assert!(remove_worktree(&repo, &made).is_err(), "a worktree with untracked files must not be removed");
+        std::fs::remove_file(std::path::Path::new(&made).join("junk")).unwrap();
+        remove_worktree(&repo, &made).unwrap();
+        assert!(remove_worktree(&repo, &repo).is_err(), "main worktree");
+        std::fs::remove_dir_all(&dir).unwrap();
+        prune_worktrees(&repo).unwrap();
+        assert_eq!(get_worktrees(&repo).unwrap().len(), 1);
     }
 }

@@ -28,6 +28,7 @@ import { ChangesView, changeCount, useWorkingStatus } from "./components/Changes
 import { CommitGraph } from "./components/CommitGraph";
 import { CompareView, defaultBase } from "./components/CompareView";
 import { Header } from "./components/Header";
+import { WorktreesView } from "./components/WorktreesView";
 import { SettingsView } from "./components/SettingsView";
 import { Toast, useToast } from "./components/Toast";
 
@@ -37,6 +38,7 @@ const TABS = [
   ["history", "History"],
   ["changes", "Changes"],
   ["compare", "Compare"],
+  ["worktrees", "Worktrees"],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 const savedTab = (): Tab => {
@@ -55,6 +57,8 @@ export default function App() {
   // Path of the worktree the app is acting on. "" means "not yet resolved" — the
   // worktrees fetch defaults it to the main worktree and self-heals if it vanishes.
   const [focusedWorktree, setFocusedWorktree] = useState<string>("");
+  // Worktree to focus once the project being switched to has listed it.
+  const pendingFocus = useRef<string | null>(null);
   const [selectedRefs, setSelectedRefs] = useState<string[]>([]);
   // Refs picked in Compare; null = defaults (main ← the focused branch).
   const [comparePair, setComparePair] = useState<{ base: string; head: string } | null>(null);
@@ -235,6 +239,13 @@ export default function App() {
       .then((ws) => {
         if (!live) return;
         setWorktrees((cur) => (sameJson(cur, ws) ? cur : ws));
+        // A worktree picked in another project (Worktrees tab) wins once it's listed.
+        const want = pendingFocus.current;
+        if (want && ws.some((w) => w.path === want)) {
+          pendingFocus.current = null;
+          setFocusedWorktree(want);
+          return;
+        }
         // Default focus to the registered worktree; self-heal if focus is gone.
         setFocusedWorktree((cur) =>
           ws.some((w) => w.path === cur)
@@ -339,6 +350,18 @@ export default function App() {
     [show],
   );
 
+  const goToWorktree = useCallback(
+    (id: string, path: string, changes: boolean) => {
+      if (id === repoIdRef.current) setFocusedWorktree(path);
+      else {
+        pendingFocus.current = path;
+        void switchRepo(id);
+      }
+      if (changes) setTab("changes");
+    },
+    [switchRepo, setTab],
+  );
+
   if (!settings || !platform) {
     return (
       <main className="flex h-screen w-screen items-center justify-center bg-surface select-none">
@@ -420,7 +443,20 @@ export default function App() {
               </button>
             ))}
           </nav>
-          {tab === "compare" ? (
+          {tab === "worktrees" ? (
+            <WorktreesView
+              repos={settings.repos}
+              activeRepoId={activeRepo.id}
+              focusedPath={focusedWorktree}
+              newFrom={focusedBranch ?? "HEAD"}
+              refreshKey={refreshKey}
+              openTargets={settings.openTargets}
+              defaultOpenTarget={settings.defaultOpenTarget}
+              onGo={goToWorktree}
+              onToast={show}
+              onChanged={refresh}
+            />
+          ) : tab === "compare" ? (
             <CompareView
               repoId={activeRepo.id}
               branches={branches}

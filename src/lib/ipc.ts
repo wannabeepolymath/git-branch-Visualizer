@@ -282,6 +282,19 @@ export const diffRangeFile = (
   path: string,
 ): Promise<string> => invoke("diff_range_file", { repoId, base, head, path });
 
+/** Check `branch` out in a new worktree beside the repo, creating it from `from`
+ *  if it doesn't exist. Resolves to the new worktree's path. */
+export const addWorktree = (repoId: string, branch: string, from: string): Promise<string> =>
+  invoke("add_worktree", { repoId, branch, from });
+
+/** `git worktree remove` — refuses worktrees with changes; never forced. */
+export const removeWorktree = (repoId: string, worktreePath: string): Promise<void> =>
+  invoke("remove_worktree", { repoId, worktreePath });
+
+/** Forget worktrees whose directories were deleted. */
+export const pruneWorktrees = (repoId: string): Promise<void> =>
+  invoke("prune_worktrees", { repoId });
+
 /**
  * Subscribe to backend repo-change notifications (sent only while the window is
  * visible). `changedAt` is when the last change was seen, in unix ms. Resolves to

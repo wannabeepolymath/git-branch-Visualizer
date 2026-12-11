@@ -1,5 +1,6 @@
 import { memo, useState, type MouseEvent, type ReactNode } from "react";
 import {
+  addWorktree,
   checkout,
   createBranch,
   deleteBranch,
@@ -197,6 +198,23 @@ export const BranchPane = memo(function BranchPane({
           onClick: () => setPrompt({ x: m.x, y: m.y, kind: "delete", branch: b }),
         },
       );
+    }
+    if (!b.isRemote) {
+      const wt = worktrees.find((w) => w.branch === b.name);
+      if (wt && wt.path !== focusedWorktreePath)
+        items.push({ label: "Focus its worktree", onClick: () => onFocusWorktree(wt.path) });
+      else if (!wt)
+        items.push({
+          label: "Open in new worktree",
+          onClick: () =>
+            addWorktree(repoId, b.name, "")
+              .then((path) => {
+                onToast(`Created worktree at ${path.split("/").pop()}`);
+                onChanged();
+                onFocusWorktree(path);
+              })
+              .catch((e: unknown) => onToast(String(e))),
+        });
     }
     if (currentName && b.name !== currentName)
       items.push({

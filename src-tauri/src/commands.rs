@@ -535,3 +535,32 @@ pub async fn diff_range_file(
     let repo = state.repo_path(&repo_id)?;
     git::diff_range_file(&repo, &base, &head, &path)
 }
+
+/// New worktree for `branch` (created from `from` if it doesn't exist yet).
+/// Returns its path.
+#[tauri::command]
+pub async fn add_worktree(
+    state: State<'_, AppState>,
+    repo_id: String,
+    branch: String,
+    from: String,
+) -> Result<String, String> {
+    let path = state.repo_path(&repo_id)?;
+    git::add_worktree(&path, &branch, &from)
+}
+
+#[tauri::command]
+pub async fn remove_worktree(
+    state: State<'_, AppState>,
+    repo_id: String,
+    worktree_path: String,
+) -> Result<(), String> {
+    let path = state.repo_path(&repo_id)?;
+    git::remove_worktree(&path, &worktree_path)
+}
+
+#[tauri::command]
+pub async fn prune_worktrees(state: State<'_, AppState>, repo_id: String) -> Result<(), String> {
+    let path = state.repo_path(&repo_id)?;
+    git::prune_worktrees(&path)
+}
