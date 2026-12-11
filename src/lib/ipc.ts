@@ -42,6 +42,21 @@ export type CommitDetail = CommitInfo & {
   files: FileChange[];
 };
 
+/** A file in a comparison; null counts = binary. */
+export interface FileStat extends FileChange {
+  additions: number | null;
+  deletions: number | null;
+}
+
+/** `head` against `base`, PR-style (see git::compare). Lists stop at 300; totals are exact. */
+export interface Comparison {
+  ahead: CommitInfo[];
+  behind: CommitInfo[];
+  aheadTotal: number;
+  behindTotal: number;
+  files: FileStat[];
+}
+
 export interface WorkingStatus {
   staged: FileChange[];
   unstaged: FileChange[]; // untracked files appear here with status "?"
@@ -255,6 +270,17 @@ export const commitChanges = (
   push: boolean,
   worktreePath?: string,
 ): Promise<string> => invoke("commit_changes", { repoId, message, push, worktreePath });
+
+export const compareRefs = (repoId: string, base: string, head: string): Promise<Comparison> =>
+  invoke("compare_refs", { repoId, base, head });
+
+/** One file's diff in `base...head` (capped like every diff). */
+export const diffRangeFile = (
+  repoId: string,
+  base: string,
+  head: string,
+  path: string,
+): Promise<string> => invoke("diff_range_file", { repoId, base, head, path });
 
 /**
  * Subscribe to backend repo-change notifications (sent only while the window is

@@ -71,6 +71,7 @@ export const BranchPane = memo(function BranchPane({
   defaultOpenTarget,
   selectedRefs,
   onSelect,
+  onCompare,
   showRemoteDefault,
   onToast,
   onChanged,
@@ -86,6 +87,8 @@ export const BranchPane = memo(function BranchPane({
   defaultOpenTarget: string | null;
   selectedRefs: string[];
   onSelect: (ref: string | null, additive: boolean) => void;
+  /** Open the Compare tab on `head` against `base`. */
+  onCompare: (base: string, head: string) => void;
   showRemoteDefault: boolean;
   /** Unused here; changing it re-renders the list so relative times ("3h") stay
    *  current when a refresh (e.g. reopening the window) finds no branch changed. */
@@ -195,6 +198,16 @@ export const BranchPane = memo(function BranchPane({
         },
       );
     }
+    if (currentName && b.name !== currentName)
+      items.push({
+        label: `Compare with ${currentName}`,
+        onClick: () => onCompare(currentName, b.name),
+      });
+    if (b.upstream)
+      items.push({
+        label: `Compare with ${b.upstream}`,
+        onClick: () => onCompare(b.upstream!, b.name),
+      });
     items.push({
       label: "Copy name",
       onClick: () => {
@@ -231,11 +244,18 @@ export const BranchPane = memo(function BranchPane({
           </span>
         )}
         {(b.ahead > 0 || b.behind > 0) && (
-          <span className="shrink-0 text-[10px] text-faint tabular-nums">
+          <button
+            title={`Compare with ${b.upstream ?? "upstream"}`}
+            onClick={(e) => {
+              e.stopPropagation(); // don't select the row
+              if (b.upstream) onCompare(b.upstream, b.name);
+            }}
+            className="shrink-0 rounded-sm text-[10px] text-faint tabular-nums hover:bg-hover hover:text-fg"
+          >
             {b.ahead > 0 ? `↑${b.ahead}` : ""}
             {b.ahead > 0 && b.behind > 0 ? " " : ""}
             {b.behind > 0 ? `↓${b.behind}` : ""}
-          </span>
+          </button>
         )}
         <span className="shrink-0 text-[10px] whitespace-nowrap text-faint tabular-nums">
           {relTime(b.lastCommitTime)}

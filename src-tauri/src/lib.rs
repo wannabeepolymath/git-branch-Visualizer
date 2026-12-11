@@ -104,6 +104,8 @@ pub fn run() {
             commands::pull_repo,
             commands::push_branch,
             commands::commit_changes,
+            commands::compare_refs,
+            commands::diff_range_file,
             commands::get_platform_info,
         ])
         .on_window_event(|window, event| {

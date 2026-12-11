@@ -510,3 +510,28 @@ pub async fn commit_changes(
     }
     Ok(hash)
 }
+
+/// `head` against `base`, PR-style. Refs are shared by every worktree, so this
+/// runs in the repo's main path.
+#[tauri::command]
+pub async fn compare_refs(
+    state: State<'_, AppState>,
+    repo_id: String,
+    base: String,
+    head: String,
+) -> Result<git::Comparison, String> {
+    let path = state.repo_path(&repo_id)?;
+    git::compare(&path, &base, &head)
+}
+
+#[tauri::command]
+pub async fn diff_range_file(
+    state: State<'_, AppState>,
+    repo_id: String,
+    base: String,
+    head: String,
+    path: String,
+) -> Result<String, String> {
+    let repo = state.repo_path(&repo_id)?;
+    git::diff_range_file(&repo, &base, &head, &path)
+}

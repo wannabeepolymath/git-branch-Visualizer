@@ -26,6 +26,7 @@ import {
 import { BranchPane } from "./components/BranchPane";
 import { ChangesView, changeCount, useWorkingStatus } from "./components/ChangesView";
 import { CommitGraph } from "./components/CommitGraph";
+import { CompareView, defaultBase } from "./components/CompareView";
 import { Header } from "./components/Header";
 import { SettingsView } from "./components/SettingsView";
 import { Toast, useToast } from "./components/Toast";
@@ -35,6 +36,7 @@ const DEFAULT_SIDEBAR_WIDTH = 168;
 const TABS = [
   ["history", "History"],
   ["changes", "Changes"],
+  ["compare", "Compare"],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 const savedTab = (): Tab => {
@@ -54,6 +56,8 @@ export default function App() {
   // worktrees fetch defaults it to the main worktree and self-heals if it vanishes.
   const [focusedWorktree, setFocusedWorktree] = useState<string>("");
   const [selectedRefs, setSelectedRefs] = useState<string[]>([]);
+  // Refs picked in Compare; null = defaults (main ← the focused branch).
+  const [comparePair, setComparePair] = useState<{ base: string; head: string } | null>(null);
   const [view, setView] = useState<"main" | "settings">("main");
   const [tab, setTabState] = useState<Tab>(savedTab);
   const setTab = useCallback((t: Tab) => {
@@ -117,6 +121,7 @@ export default function App() {
   if (repoId !== prevRepoId) {
     setPrevRepoId(repoId);
     setSelectedRefs([]);
+    setComparePair(null);
     setFocusedWorktree(""); // re-defaults to the new repo's main worktree on next fetch
   }
 
@@ -143,6 +148,15 @@ export default function App() {
   );
   const dirtyCount = changeCount(workStatus);
   const focusedBranch = worktrees.find((w) => w.path === focusedWorktree)?.branch ?? null;
+  const compareBase = comparePair?.base ?? defaultBase(branches);
+  const compareHead = comparePair?.head ?? focusedBranch ?? "HEAD";
+  const openCompare = useCallback(
+    (base: string, head: string) => {
+      setComparePair({ base, head });
+      setTab("compare");
+    },
+    [setTab],
+  );
 
   // null clears to "all branches". additive (⌘/Ctrl-click) toggles a ref in the set; plain click focuses one.
   const selectRef = useCallback((ref: string | null, additive: boolean) => {
@@ -406,7 +420,17 @@ export default function App() {
               </button>
             ))}
           </nav>
-          {tab === "changes" ? (
+          {tab === "compare" ? (
+            <CompareView
+              repoId={activeRepo.id}
+              branches={branches}
+              base={compareBase}
+              head={compareHead}
+              onChange={(base, head) => setComparePair({ base, head })}
+              refreshKey={refreshKey}
+              onToast={show}
+            />
+          ) : tab === "changes" ? (
             <ChangesView
               repoId={activeRepo.id}
               worktreePath={worktreeArg}
@@ -434,6 +458,7 @@ export default function App() {
                       defaultOpenTarget={settings.defaultOpenTarget}
                       selectedRefs={selectedRefs}
                       onSelect={selectRef}
+                      onCompare={openCompare}
                       showRemoteDefault={settings.showRemoteBranches}
                       refreshKey={refreshKey}
                       onToast={show}

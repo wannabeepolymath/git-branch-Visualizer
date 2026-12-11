@@ -74,6 +74,30 @@ pub struct WorktreeInfo {
     pub prunable: bool,
 }
 
+/// One file in a comparison. `additions`/`deletions` are None for binary files.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileStat {
+    pub status: String,
+    pub path: String,
+    pub additions: Option<u32>,
+    pub deletions: Option<u32>,
+}
+
+/// `head` measured against `base`, the way a pull request shows it: commits only
+/// on head (`ahead`), commits only on base (`behind`), and the files head changed
+/// since the merge base (`base...head`). Commit lists stop at COMPARE_MAX_COMMITS;
+/// the totals are exact.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comparison {
+    pub ahead: Vec<CommitInfo>,
+    pub behind: Vec<CommitInfo>,
+    pub ahead_total: u32,
+    pub behind_total: u32,
+    pub files: Vec<FileStat>,
+}
+
 /// Run git in `repo` with locks disabled and terminal prompts suppressed.
 /// Returns (stdout, stderr) on success, trimmed stderr as the error otherwise.
 /// LC_ALL=C pins output to English — callers match message text ("Already up
@@ -1037,6 +1061,109 @@ pub fn push(
     git(repo, &args).map(|_| ())
 }
 
+// ---- compare ----
+
+const COMPARE_MAX_COMMITS: u32 = 300;
+
+/// A ref the user typed (or picked) must name a commit, and must not be readable
+/// as an option.
+fn verify_ref(repo: &str, r: &str) -> Result<(), String> {
+    let r = r.trim();
+    if r.is_empty() || r.starts_with('-') {
+        return Err(format!("not a valid ref: '{r}'"));
+    }
+    git(repo, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")])
+        .map(|_| ())
+        .map_err(|_| format!("no commit named '{r}'"))
+}
+
+/// `git diff --name-status -z`: "M\0path\0", "R100\0old\0new\0". Renames and
+/// copies report the new path.
+pub fn parse_name_status_z(out: &str) -> Vec<(String, String)> {
+    let mut it = out.split('\0').filter(|t| !t.is_empty());
+    let mut files = Vec::new();
+    while let Some(st) = it.next() {
+        let two = st.starts_with('R') || st.starts_with('C');
+        let Some(mut path) = it.next() else { break };
+        if two {
+            match it.next() {
+                Some(new) => path = new,
+                None => break,
+            }
+        }
+        files.push((st[..1].to_string(), path.to_string()));
+    }
+    files
+}
+
+/// `git diff --numstat -z`: "add\tdel\tpath\0", or for a rename
+/// "add\tdel\t\0old\0new\0". "-" counts (binary) become None. Keyed by new path.
+pub fn parse_numstat_z(out: &str) -> HashMap<String, (Option<u32>, Option<u32>)> {
+    let mut it = out.split('\0');
+    let mut map = HashMap::new();
+    while let Some(tok) = it.next() {
+        let mut f = tok.splitn(3, '\t');
+        let (Some(a), Some(d), Some(path)) = (f.next(), f.next(), f.next()) else { continue };
+        let path = if path.is_empty() {
+            let _old = it.next();
+            match it.next() {
+                Some(new) => new,
+                None => break,
+            }
+        } else {
+            path
+        };
+        map.insert(path.to_string(), (a.parse().ok(), d.parse().ok()));
+    }
+    map
+}
+
+fn range_log(repo: &str, range: &str) -> Result<Vec<CommitInfo>, String> {
+    let out = git(
+        repo,
+        &["log", &format!("--max-count={COMPARE_MAX_COMMITS}"), &format!("--format={LOG_FORMAT}"), range, "--"],
+    )?;
+    Ok(out.lines().filter_map(parse_log_line).collect())
+}
+
+pub fn compare(repo: &str, base: &str, head: &str) -> Result<Comparison, String> {
+    let (base, head) = (base.trim(), head.trim());
+    verify_ref(repo, base)?;
+    verify_ref(repo, head)?;
+    let sym = format!("{base}...{head}");
+    // Left = only on base (behind), right = only on head (ahead).
+    let counts = git(repo, &["rev-list", "--left-right", "--count", &sym, "--"])?;
+    let mut n = counts.split_whitespace().map(|x| x.parse::<u32>().unwrap_or(0));
+    let (behind_total, ahead_total) = (n.next().unwrap_or(0), n.next().unwrap_or(0));
+    let ahead = range_log(repo, &format!("{base}..{head}"))?;
+    let behind = range_log(repo, &format!("{head}..{base}"))?;
+    // Unrelated histories have no merge base; there is no PR-style diff to show.
+    let files = if git(repo, &["merge-base", base, head]).is_ok() {
+        let names = git(repo, &["diff", "--name-status", "-z", "--find-renames", &sym, "--"])?;
+        let mut stats = parse_numstat_z(&git(repo, &["diff", "--numstat", "-z", "--find-renames", &sym, "--"])?);
+        parse_name_status_z(&names)
+            .into_iter()
+            .map(|(status, path)| {
+                let (additions, deletions) = stats.remove(&path).unwrap_or((None, None));
+                FileStat { status, path, additions, deletions }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Comparison { ahead, behind, ahead_total, behind_total, files })
+}
+
+/// One file's diff in `base...head`.
+// ponytail: filtered by the new path only, so a renamed file diffs as an add;
+// pass the old path too (from name-status) if that matters.
+pub fn diff_range_file(repo: &str, base: &str, head: &str, path: &str) -> Result<String, String> {
+    verify_ref(repo, base)?;
+    verify_ref(repo, head)?;
+    let spec = literal(path);
+    git_capped(repo, &["diff", &format!("{}...{}", base.trim(), head.trim()), "--", &spec], false)
+}
+
 /// Absolute path to the repository's common git dir — the same for a repo and all
 /// its linked worktrees. Used to check a candidate worktree belongs to a given repo.
 pub fn common_dir(path: &str) -> Result<String, String> {
@@ -1550,5 +1677,52 @@ mod tests {
         assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         assert!(push_head(&repo).unwrap_err().contains("detached"));
+    }
+    #[test]
+    fn name_status_and_numstat_z_parse_renames_and_binaries() {
+        let ns = "M\0a.rs\0R087\0old/x.rs\0new/x.rs\0A\0bin.png\0D\0gone.rs\0";
+        assert_eq!(
+            parse_name_status_z(ns),
+            vec![
+                ("M".into(), "a.rs".into()),
+                ("R".into(), "new/x.rs".into()),
+                ("A".into(), "bin.png".into()),
+                ("D".into(), "gone.rs".into()),
+            ]
+        );
+        let num = parse_numstat_z("3\t1\ta.rs\x002\t2\t\0old/x.rs\0new/x.rs\0-\t-\tbin.png\0");
+        assert_eq!(num["a.rs"], (Some(3), Some(1)));
+        assert_eq!(num["new/x.rs"], (Some(2), Some(2)));
+        assert_eq!(num["bin.png"], (None, None));
+        assert!(!num.contains_key("old/x.rs"));
+    }
+
+    #[test]
+    fn compare_matches_a_pull_request_view() {
+        let repo = scratch_repo("compare");
+        commit(&repo, "a", "1\n", "base");
+        git(&repo, &["checkout", "-q", "-b", "feat"]).unwrap();
+        commit(&repo, "a", "1\n2\n", "feat 1");
+        commit(&repo, "b", "x\n", "feat 2");
+        git(&repo, &["checkout", "-q", "main"]).unwrap();
+        commit(&repo, "c", "m\n", "main moved");
+
+        let c = compare(&repo, "main", "feat").unwrap();
+        assert_eq!((c.ahead_total, c.behind_total), (2, 1));
+        assert_eq!(c.ahead.iter().map(|x| x.subject.as_str()).collect::<Vec<_>>(), ["feat 2", "feat 1"]);
+        assert_eq!(c.behind[0].subject, "main moved");
+        // Three-dot: main's own change to "c" is not part of feat's diff.
+        let mut files = c.files.clone();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(
+            files,
+            vec![
+                FileStat { status: "M".into(), path: "a".into(), additions: Some(1), deletions: Some(0) },
+                FileStat { status: "A".into(), path: "b".into(), additions: Some(1), deletions: Some(0) },
+            ]
+        );
+        assert!(diff_range_file(&repo, "main", "feat", "a").unwrap().contains("+2"));
+        assert!(compare(&repo, "main", "--output=/tmp/x").unwrap_err().contains("not a valid ref"));
+        assert!(compare(&repo, "main", "nope").unwrap_err().contains("no commit named"));
     }
 }
