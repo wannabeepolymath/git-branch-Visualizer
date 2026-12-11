@@ -491,3 +491,22 @@ pub async fn push_branch(
     let path = state.repo_path(&repo_id)?;
     git::push(&path, &branch, upstream.as_deref(), set_upstream, force)
 }
+
+/// Commit the staged changes in the focused worktree; with `push`, then push its
+/// branch. Returns the new commit's short hash. A failed push after a successful
+/// commit says so — the commit is kept.
+#[tauri::command]
+pub async fn commit_changes(
+    state: State<'_, AppState>,
+    repo_id: String,
+    message: String,
+    push: bool,
+    worktree_path: Option<String>,
+) -> Result<String, String> {
+    let path = work_dir(&state, &repo_id, worktree_path)?;
+    let hash = git::commit(&path, &message)?;
+    if push {
+        git::push_head(&path).map_err(|e| format!("Committed {hash}, but the push failed:\n{e}"))?;
+    }
+    Ok(hash)
+}

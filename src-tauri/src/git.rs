@@ -856,25 +856,66 @@ fn with_paths(head: &[&str], paths: &[String]) -> Vec<String> {
 /// Run `git <head>` with literal pathspecs fed NUL-separated on stdin, not argv:
 /// "Unstage all" over ~60k files overflows the argv limit (E2BIG) otherwise.
 fn git_stdin_paths(repo: &str, head: &[&str], paths: &[String]) -> Result<(), String> {
-    let mut child = git_cmd(repo, head)
-        .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to run git: {e}"))?;
     let mut input = Vec::new();
     for p in paths {
         input.extend_from_slice(literal(p).as_bytes());
         input.push(0);
     }
+    let mut cmd = git_cmd(repo, head);
+    cmd.args(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    let out = output_with_stdin(cmd, input)?;
+    finish(out.status, &out.stdout, &out.stderr, false).map(|_| ())
+}
+
+/// Run `cmd` with `input` on stdin, capturing stdout and stderr.
+fn output_with_stdin(mut cmd: Command, input: Vec<u8>) -> Result<std::process::Output, String> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run git: {e}"))?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     // On a thread: git can fill its output pipes before it has read all input.
-    // A write error (git exited early) surfaces below as git's own error.
+    // A write error (git exited early) surfaces as git's own error.
     let writer = std::thread::spawn(move || stdin.write_all(&input));
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     let _ = writer.join();
-    finish(out.status, &out.stdout, &out.stderr, false).map(|_| ())
+    Ok(out)
+}
+
+/// Commit the index with `message`, fed on stdin (any length, no argv quoting).
+/// Hooks and signing run as the user configured them. Returns the new short hash.
+/// Errors keep stdout as well as stderr: "nothing to commit" and most hook output
+/// (lint failures, etc.) are printed there.
+pub fn commit(repo: &str, message: &str) -> Result<String, String> {
+    if message.trim().is_empty() {
+        return Err("Commit message is empty".to_string());
+    }
+    let out = output_with_stdin(git_cmd(repo, &["commit", "-q", "-F", "-"]), message.as_bytes().to_vec())?;
+    if !out.status.success() {
+        let text = [&out.stderr[..], &out.stdout[..]]
+            .iter()
+            .map(|b| String::from_utf8_lossy(b).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(if text.is_empty() { format!("git commit failed ({})", out.status) } else { text });
+    }
+    Ok(git(repo, &["rev-parse", "--short", "HEAD"])?.trim().to_string())
+}
+
+/// Push the branch checked out in `repo` (a worktree path) to its upstream, or
+/// publish it to origin when it has none.
+pub fn push_head(repo: &str) -> Result<(), String> {
+    let branch = git(repo, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .map_err(|_| "HEAD is detached; there is no branch to push".to_string())?;
+    let branch = branch.trim();
+    let upstream = git(repo, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+        .ok()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty());
+    push(repo, branch, upstream.as_deref(), upstream.is_none(), false)
 }
 
 // ---- write / network ops ----
@@ -1463,5 +1504,51 @@ mod tests {
         unstage(&repo, &paths).unwrap();
         let st = get_status(&repo).unwrap();
         assert!(st.staged.is_empty(), "left staged: {:?}", st.staged.iter().take(3).map(|f| &f.path).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn commit_uses_stdin_message_and_reports_failures() {
+        let repo = scratch_repo("commit");
+        commit(&repo, "a", "1", "base");
+        assert!(super::commit(&repo, "  \n").unwrap_err().contains("empty"));
+        // Nothing staged: git reports it on stdout, which must reach the user.
+        assert!(super::commit(&repo, "msg").unwrap_err().contains("nothing"));
+
+        std::fs::write(std::path::Path::new(&repo).join("a"), "2").unwrap();
+        stage(&repo, &["a".into()]).unwrap();
+        let msg = "subject with \"quotes\" and -dashes\n\nbody line";
+        let hash = super::commit(&repo, msg).unwrap();
+        assert_eq!(git(&repo, &["rev-parse", "--short", "HEAD"]).unwrap().trim(), hash);
+        assert_eq!(git(&repo, &["log", "-1", "--format=%B"]).unwrap().trim(), msg);
+
+        // A failing pre-commit hook's stdout is the error text.
+        let hook = std::path::Path::new(&repo).join(".git/hooks/pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\necho lint failed: a\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(std::path::Path::new(&repo).join("a"), "3").unwrap();
+        stage(&repo, &["a".into()]).unwrap();
+        assert!(super::commit(&repo, "blocked").unwrap_err().contains("lint failed: a"));
+    }
+
+    #[test]
+    fn push_head_publishes_then_follows_upstream() {
+        let remote = scratch_repo("push-remote");
+        git(&remote, &["config", "receive.denyCurrentBranch", "ignore"]).unwrap();
+        let repo = scratch_repo("push-local");
+        commit(&repo, "a", "1", "base");
+        git(&repo, &["remote", "add", "origin", &remote]).unwrap();
+        git(&repo, &["checkout", "-q", "-b", "feat/x"]).unwrap();
+        push_head(&repo).unwrap(); // no upstream yet → publish with -u
+        assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "@{u}"]).unwrap().trim(), "origin/feat/x");
+        commit(&repo, "a", "2", "next");
+        push_head(&repo).unwrap();
+        let head = git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
+        git(&repo, &["checkout", "-q", "--detach"]).unwrap();
+        assert!(push_head(&repo).unwrap_err().contains("detached"));
     }
 }

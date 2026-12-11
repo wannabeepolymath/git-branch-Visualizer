@@ -103,6 +103,7 @@ pub fn run() {
             commands::fetch_repo,
             commands::pull_repo,
             commands::push_branch,
+            commands::commit_changes,
             commands::get_platform_info,
         ])
         .on_window_event(|window, event| {

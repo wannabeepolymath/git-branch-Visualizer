@@ -246,6 +246,17 @@ export const pushBranch = (
 ): Promise<void> => invoke("push_branch", { repoId, branch, upstream, setUpstream, force });
 
 /**
+ * Commit the staged changes in the worktree; `push` then pushes its branch
+ * (publishing it when it has no upstream). Resolves to the new short hash.
+ */
+export const commitChanges = (
+  repoId: string,
+  message: string,
+  push: boolean,
+  worktreePath?: string,
+): Promise<string> => invoke("commit_changes", { repoId, message, push, worktreePath });
+
+/**
  * Subscribe to backend repo-change notifications (sent only while the window is
  * visible). `changedAt` is when the last change was seen, in unix ms. Resolves to
  * an unlisten fn.

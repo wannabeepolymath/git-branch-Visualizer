@@ -29,6 +29,7 @@ import {
 } from "../lib/ipc";
 import { laneColor, layoutGraph, type GraphLayout, type GraphRow } from "../lib/graph";
 import { relTime } from "../lib/relTime";
+import { CommitBox } from "./CommitBox";
 import { ContextMenu, PromptPopover, type MenuItem } from "./ContextMenu";
 
 const ROW_H = 28;
@@ -673,6 +674,16 @@ const WorkingChanges = memo(function WorkingChanges({
             </>
           )}
         </div>
+      )}
+      {open && (
+        <CommitBox
+          key={target}
+          repoId={repoId}
+          worktreePath={worktreePath}
+          stagedCount={staged.length}
+          onToast={onToast}
+          onChanged={onChanged}
+        />
       )}
     </div>
   );
