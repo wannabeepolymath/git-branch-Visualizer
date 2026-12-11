@@ -18,7 +18,10 @@ const ago = (m: number) => now - m * 60;
 
 // Newest first. Lanes: main, feat/reviews, fix/rail-scroll, feat/file-history.
 const commits: CommitInfo[] = [
-  c("93f71ac", ["c31b8e2"], "Restore checkpoints per worktree", 4, ["HEAD -> feat/reviews"]),
+  c("93f71ac", ["c31b8e2"], "Restore checkpoints per worktree", 4, [
+    "feat/reviews",
+    "origin/feat/reviews",
+  ]),
   c("c31b8e2", ["ae40f78"], "Highlight commits since last review", 18),
   c("8ab219e", ["8a84188"], "Preserve scroll when reordering projects", 32, ["fix/rail-scroll"]),
   c("ae40f78", ["dd9ad38"], "Add the review panel to history", 47, ["origin/feat/reviews"]),

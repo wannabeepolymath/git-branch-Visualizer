@@ -37,16 +37,18 @@ const MONO_COLORS = [
   "#cfe39a",
 ];
 
-export function Monogram({ repo }: { repo: RepoInfo }) {
+/** A stable colour for a name (project, author). */
+export function hueFor(key: string): string {
   let h = 0;
-  for (const c of repo.id) h = (h * 31 + c.charCodeAt(0)) | 0;
+  for (const c of key) h = (h * 31 + c.charCodeAt(0)) | 0;
+  return MONO_COLORS[Math.abs(h) % MONO_COLORS.length];
+}
+
+export function Monogram({ repo }: { repo: RepoInfo }) {
   const words = repo.name.split(/[-_. ]+/).filter(Boolean);
   const text = (words.length > 1 ? words[0][0] + words[1][0] : repo.name.slice(0, 2)).toUpperCase();
   return (
-    <span
-      className="monogram"
-      style={{ ["--t" as string]: MONO_COLORS[Math.abs(h) % MONO_COLORS.length] }}
-    >
+    <span className="monogram" style={{ ["--t" as string]: hueFor(repo.id) }}>
       {text}
     </span>
   );
@@ -202,15 +204,11 @@ export function Header({
   settings,
   activeRepo,
   inSettings,
-  sidebarVisible,
-  onToggleSidebar,
   onSwitchRepo,
   onAddRepo,
   onToggleSettings,
   onToast,
   onResetWindow,
-  commitSearch,
-  onCommitSearch,
   refreshKey,
   onSettingsChange,
   branchLabel,
@@ -221,15 +219,11 @@ export function Header({
   settings: Settings;
   activeRepo: RepoInfo | null;
   inSettings: boolean;
-  sidebarVisible: boolean;
-  onToggleSidebar: () => void;
   onSwitchRepo: (repoId: string) => void;
   onAddRepo: () => void;
   onToggleSettings: () => void;
   onToast: (msg: string) => void;
   onResetWindow: () => void;
-  commitSearch: string;
-  onCommitSearch: (q: string) => void;
   /** Bumps on every app refresh (incl. window reopen); re-reads rail status. */
   refreshKey: number;
   onSettingsChange: (s: Settings) => void;
@@ -240,11 +234,6 @@ export function Header({
   onCompareUpstream: () => void;
 }) {
   const [open, setOpen] = useState<{ x: number; y: number } | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const closeSearch = () => {
-    onCommitSearch("");
-    setSearchOpen(false);
-  };
   const [quitConfirm, setQuitConfirm] = useState<{ x: number; y: number } | null>(null);
   const [more, setMore] = useState<{ x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -362,14 +351,6 @@ export function Header({
   return (
     <header data-tauri-drag-region="" className="top">
       {inSettings && <IconButton icon="back" label="Back" onClick={onToggleSettings} />}
-      <IconButton
-        icon="side"
-        label={sidebarVisible ? "Hide branch panel" : "Show branch panel"}
-        className={`not-small ${sidebarVisible ? "on" : ""}`}
-        disabled={!activeRepo || inSettings}
-        onClick={onToggleSidebar}
-      />
-
       {rail.length > 0 && (
         <nav
           aria-label="Projects"
@@ -519,40 +500,6 @@ export function Header({
 
       <div data-tauri-drag-region="" className="grow self-stretch" />
 
-      {activeRepo &&
-        !inSettings &&
-        (searchOpen || commitSearch !== "" ? (
-          <label className="cmd">
-            <Icon name="search" size={15} />
-            <input
-              autoFocus
-              className="min-w-0 flex-1 bg-transparent text-[12px] text-fg outline-none placeholder:text-faint"
-              value={commitSearch}
-              onChange={(e) => onCommitSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") closeSearch();
-              }}
-              // Collapse back to the icon only when there's nothing to keep showing.
-              onBlur={() => {
-                if (commitSearch === "") setSearchOpen(false);
-              }}
-              placeholder="Message or hash…"
-              aria-label="Search commits"
-            />
-            {commitSearch !== "" && (
-              <button
-                aria-label="Clear search"
-                className="ib sm"
-                onMouseDown={(e) => e.preventDefault()} // keep focus in the input
-                onClick={closeSearch}
-              >
-                <Icon name="x" size={13} />
-              </button>
-            )}
-          </label>
-        ) : (
-          <IconButton icon="search" label="Search commits" onClick={() => setSearchOpen(true)} />
-        ))}
       {activeRepo && (
         <>
           <IconButton

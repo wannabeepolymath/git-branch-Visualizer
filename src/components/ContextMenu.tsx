@@ -6,6 +6,8 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
+import { Icon } from "./Icon";
 
 export interface MenuItem {
   label: string;
@@ -178,5 +180,35 @@ export function PromptPopover({
         </div>
       </div>
     </Popup>
+  );
+}
+
+/** Centered dialog over the whole window (the prototype's overlay layer). */
+export function Dialog({
+  title,
+  big = false,
+  onClose,
+  children,
+}: {
+  title: ReactNode;
+  big?: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useDismiss(ref, onClose);
+  return createPortal(
+    <div className="overlay">
+      <div ref={ref} role="dialog" aria-modal="true" className={`dialog ${big ? "big" : ""}`}>
+        <div className="bar rule">
+          <h2 className="ellipsis">{title}</h2>
+          <button className="ib sm" aria-label="Close" title="Close" onClick={onClose}>
+            <Icon name="x" size={15} />
+          </button>
+        </div>
+        <div className="dialogbody scroll">{children}</div>
+      </div>
+    </div>,
+    document.querySelector(".window") ?? document.body,
   );
 }

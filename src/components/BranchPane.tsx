@@ -7,14 +7,13 @@ import {
   pushBranch,
   renameBranch,
   type BranchInfo,
-  type OpenTarget,
   type WorktreeInfo,
 } from "../lib/ipc";
 import { relTime } from "../lib/relTime";
 import { ContextMenu, PromptPopover, type MenuItem } from "./ContextMenu";
-import { WorktreePane } from "./WorktreePane";
+import { Icon } from "./Icon";
 
-type PromptKind = "new" | "rename" | "delete" | "force-push";
+type PromptKind = "new" | "rename" | "delete" | "force-push" | "create";
 
 function Group({
   label,
@@ -30,29 +29,16 @@ function Group({
   children: ReactNode;
 }) {
   return (
-    <div>
-      <button
-        className="flex w-full items-center gap-1 px-2 py-1 text-[10px] font-semibold tracking-wider text-faint uppercase hover:text-muted"
-        onClick={onToggle}
-      >
-        <svg
-          width="8"
-          height="8"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className={open ? "rotate-90" : ""}
-        >
-          <path d="m9 18 6-6-6-6" />
-        </svg>
-        {label}
-        <span className="font-normal tabular-nums">{count}</span>
+    <>
+      <button className="listgroup" aria-expanded={open} onClick={onToggle}>
+        <span className="row" style={{ gap: 6 }}>
+          <Icon name={open ? "down" : "right"} size={12} />
+          {label}
+        </span>
+        {count}
       </button>
       {open && children}
-    </div>
+    </>
   );
 }
 
@@ -68,12 +54,13 @@ export const BranchPane = memo(function BranchPane({
   focusedWorktreePath,
   worktreeArg,
   onFocusWorktree,
-  openTargets,
-  defaultOpenTarget,
   selectedRefs,
   onSelect,
   onCompare,
   showRemoteDefault,
+  newFrom,
+  onHide,
+  inDialog = false,
   onToast,
   onChanged,
 }: {
@@ -84,31 +71,22 @@ export const BranchPane = memo(function BranchPane({
   /** Focused worktree path to route checkout to; undefined = registered repo path. */
   worktreeArg: string | undefined;
   onFocusWorktree: (path: string) => void;
-  openTargets: OpenTarget[];
-  defaultOpenTarget: string | null;
   selectedRefs: string[];
   onSelect: (ref: string | null, additive: boolean) => void;
   /** Open the Compare tab on `head` against `base`. */
   onCompare: (base: string, head: string) => void;
   showRemoteDefault: boolean;
+  /** Start point for "New branch" (the focused worktree's ref). */
+  newFrom: string;
+  onHide: () => void;
+  /** Rendered in the narrow-window Branches dialog rather than as the sidebar. */
+  inDialog?: boolean;
   /** Unused here; changing it re-renders the list so relative times ("3h") stay
    *  current when a refresh (e.g. reopening the window) finds no branch changed. */
   refreshKey: number;
   onToast: (msg: string) => void;
   onChanged: () => void;
 }) {
-  const [tab, setTab] = useState<"branches" | "worktrees">(() =>
-    localStorage.getItem("bv.navTab") === "worktrees" ? "worktrees" : "branches",
-  );
-  const selectTab = (t: "branches" | "worktrees") => {
-    localStorage.setItem("bv.navTab", t);
-    setTab(t);
-  };
-  // Only surface the Worktrees lens when there's more than the main worktree to
-  // navigate between; with one, the tab is just noise. Fall back to branches even
-  // if "worktrees" was the last-used tab.
-  const showWorktreeToggle = worktrees.length > 1;
-  const activeTab = showWorktreeToggle && tab === "worktrees" ? "worktrees" : "branches";
   const [filter, setFilter] = useState("");
   const [openLocal, setOpenLocal] = useState(true);
   const [openRemote, setOpenRemote] = useState(showRemoteDefault);
@@ -117,18 +95,15 @@ export const BranchPane = memo(function BranchPane({
     x: number;
     y: number;
     kind: PromptKind;
-    branch: BranchInfo;
+    branch: BranchInfo | null; // null: "New branch" from the focused ref
     /** Delete escalated to -D after git refused -d with "not fully merged". */
     force?: boolean;
   } | null>(null);
 
   const f = filter.trim().toLowerCase();
   const match = (b: BranchInfo) => b.name.toLowerCase().includes(f);
-  // Branches checked out in a worktree get a badge; the focused worktree's branch
-  // is what we mark "current" (the ● follows focus, not the main worktree's HEAD).
-  const worktreeBranches = new Set(
-    worktrees.map((w) => w.branch).filter((b): b is string => !!b),
-  );
+  // The focused worktree's branch is what we mark "current" (the ● follows
+  // focus, not the main worktree's HEAD).
   const focusedWt = worktrees.find((w) => w.path === focusedWorktreePath);
   // A known-but-detached focused worktree has NO current branch — don't fall
   // back to the main worktree's HEAD and mark the wrong branch.
@@ -150,6 +125,10 @@ export const BranchPane = memo(function BranchPane({
   const openMenu = (e: MouseEvent, b: BranchInfo) => {
     e.preventDefault();
     setMenu({ x: e.clientX, y: e.clientY, branch: b });
+  };
+  const openMenuAt = (e: MouseEvent<HTMLElement>, b: BranchInfo) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenu({ x: r.right - 232, y: r.bottom + 4, branch: b });
   };
 
   const menuItems = (m: { x: number; y: number; branch: BranchInfo }): MenuItem[] => {
@@ -238,153 +217,147 @@ export const BranchPane = memo(function BranchPane({
 
   const row = (b: BranchInfo) => {
     const selected = selectedRefs.includes(b.name);
+    const isCurrent = b.name === currentName;
+    const wt = !b.isRemote && !isCurrent && worktrees.find((w) => w.branch === b.name);
+    const sync = [b.ahead ? `↑${b.ahead}` : "", b.behind ? `↓${b.behind}` : ""]
+      .filter(Boolean)
+      .join(" ");
     return (
       <div
         key={b.name}
-        role="button"
-        className={`flex h-7 cursor-default items-center gap-1.5 px-2 text-[12px] ${
-          selected
-            ? "bg-sel text-sel-fg"
-            : "hover:bg-hover"
-        }`}
-        title={b.lastCommitSubject}
-        onClick={(e) => onSelect(b.name, e.metaKey || e.ctrlKey)}
+        className={`item ${selected ? "selected" : ""}`}
         onContextMenu={(e) => openMenu(e, b)}
       >
-        {b.name === currentName && <span className="size-1.5 shrink-0 rounded-full bg-good" />}
-        <span className="min-w-0 flex-1 truncate">{b.name}</span>
-        {!b.isRemote && b.name !== currentName && worktreeBranches.has(b.name) && (
-          <span
-            className="shrink-0 text-[11px] leading-none text-faint"
-            title="Checked out in a worktree"
-          >
-            ⧉
+        <button
+          className="grow"
+          title={`${b.name} · ${relTime(b.lastCommitTime)} · ${b.lastCommitSubject}\n⌘-click to add to the view`}
+          onClick={(e) => onSelect(b.name, e.metaKey || e.ctrlKey)}
+        >
+          <span className={isCurrent ? "green" : "meta"}>
+            <Icon name="branch" size={14} />
           </span>
-        )}
-        {(b.ahead > 0 || b.behind > 0) && (
+          <span className="name">{b.name}</span>
+          {isCurrent && <i className="pip green" />}
+        </button>
+        {sync && (
           <button
+            className="hint mono"
+            style={{ padding: "0 3px", height: 22 }}
             title={`Compare with ${b.upstream ?? "upstream"}`}
-            onClick={(e) => {
-              e.stopPropagation(); // don't select the row
-              if (b.upstream) onCompare(b.upstream, b.name);
-            }}
-            className="shrink-0 rounded-sm text-[10px] text-faint tabular-nums hover:bg-hover hover:text-fg"
+            onClick={() => b.upstream && onCompare(b.upstream, b.name)}
           >
-            {b.ahead > 0 ? `↑${b.ahead}` : ""}
-            {b.ahead > 0 && b.behind > 0 ? " " : ""}
-            {b.behind > 0 ? `↓${b.behind}` : ""}
+            {sync}
           </button>
         )}
-        <span className="shrink-0 text-[10px] whitespace-nowrap text-faint tabular-nums">
-          {relTime(b.lastCommitTime)}
-        </span>
+        {wt && (
+          <button
+            className="ib sm"
+            title={`Focus its worktree · ${wt.path}`}
+            onClick={() => onFocusWorktree(wt.path)}
+          >
+            <Icon name="worktrees" size={13} />
+          </button>
+        )}
+        <button
+          className="ib more sm"
+          title={`Actions for ${b.name}`}
+          onClick={(e) => openMenuAt(e, b)}
+        >
+          <Icon name="ellipsis" size={14} />
+        </button>
       </div>
     );
   };
 
   return (
-    <div className="flex w-full min-w-0 flex-col border-r border-edge">
-      <div className="flex flex-col gap-1.5 p-1.5">
-        {showWorktreeToggle && (
-          <div className="flex rounded border border-edge bg-panel2 p-0.5 text-[11px] font-medium">
-            {(["branches", "worktrees"] as const).map((t) => (
-              <button
-                key={t}
-                className={`flex flex-1 items-center justify-center gap-1 rounded px-2 py-0.5 capitalize ${
-                  tab === t ? "bg-accent text-accent-fg" : "text-muted hover:text-fg"
-                }`}
-                onClick={() => selectTab(t)}
-              >
-                {t}
-                {t === "worktrees" && (
-                  <span className="tabular-nums opacity-70">{worktrees.length}</span>
-                )}
-              </button>
-            ))}
-          </div>
-        )}
-        <input
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          placeholder={activeTab === "worktrees" ? "Filter worktrees…" : "Filter branches…"}
-          className="w-full rounded border border-edge bg-panel2 px-2 py-1 text-[12px] outline-none placeholder:text-faint focus:border-accent"
-        />
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {activeTab === "worktrees" ? (
-          <WorktreePane
-            repoId={repoId}
-            worktrees={worktrees}
-            branches={branches}
-            focusedPath={focusedWorktreePath}
-            onFocus={onFocusWorktree}
-            filter={filter}
-            openTargets={openTargets}
-            defaultOpenTarget={defaultOpenTarget}
-            onToast={onToast}
+    <aside className={inDialog ? "stack grow" : "side branchlist"}>
+      {!inDialog && (
+        <div className="bar">
+          <h2>Branches</h2>
+          <button
+            className="ib sm"
+            title="New branch"
+            onClick={(e) => setPrompt({ x: e.clientX, y: e.clientY, kind: "create", branch: null })}
+          >
+            <Icon name="plus" size={16} />
+          </button>
+          <button className="ib sm" title="Hide branches" onClick={onHide}>
+            <Icon name="side" size={16} />
+          </button>
+        </div>
+      )}
+      <div className="searchrow" style={{ padding: "0 8px 6px" }}>
+        <label className="ctrl">
+          <Icon name="search" size={14} />
+          <input
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder="Filter branches"
+            aria-label="Filter branches"
           />
-        ) : (
-          <>
-            <div
-              role="button"
-              className={`flex h-7 cursor-default items-center px-2 text-[12px] ${
-                selectedRefs.length === 0 ? "bg-sel text-sel-fg" : "hover:bg-hover"
-              }`}
-              onClick={() => onSelect(null, false)}
-            >
-              All branches
-            </div>
-
-            {current.length > 0 && (
-              <>
-                <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-faint uppercase">
-                  Current
-                </div>
-                {current.map(row)}
-              </>
-            )}
-
-            <Group
-              label="Local"
-              count={local.length}
-              open={openLocal}
-              onToggle={() => setOpenLocal((o) => !o)}
-            >
-              {openLocal &&
-                (local.length === 0 ? (
-                  <div className="px-2 py-1 text-[11px] text-faint">
-                    {f ? "No matches" : "No local branches"}
-                  </div>
-                ) : (
-                  local.map(row)
-                ))}
-            </Group>
-
-            <Group
-              label="Remotes"
-              count={remote.length}
-              open={openRemote}
-              onToggle={() => setOpenRemote((o) => !o)}
-            >
-              {openRemote &&
-                (remote.length === 0 ? (
-                  <div className="px-2 py-1 text-[11px] text-faint">
-                    {f ? "No matches" : "No remote branches"}
-                  </div>
-                ) : (
-                  remote.map(row)
-                ))}
-            </Group>
-          </>
-        )}
+        </label>
+      </div>
+      <div className="scroll padlist">
+        <div className={`item ${selectedRefs.length === 0 ? "selected" : ""}`}>
+          <button className="grow" onClick={() => onSelect(null, false)}>
+            <Icon name="graph" size={15} />
+            All branches
+          </button>
+        </div>
+        <Group
+          label="Local"
+          count={current.length + local.length}
+          open={openLocal}
+          onToggle={() => setOpenLocal((o) => !o)}
+        >
+          {current.length + local.length === 0 ? (
+            <p className="hint" style={{ padding: "2px 10px" }}>
+              {f ? "No matches" : "No local branches"}
+            </p>
+          ) : (
+            [...current, ...local].map(row)
+          )}
+        </Group>
+        <Group
+          label="Remotes"
+          count={remote.length}
+          open={openRemote}
+          onToggle={() => setOpenRemote((o) => !o)}
+        >
+          {remote.length === 0 ? (
+            <p className="hint" style={{ padding: "2px 10px" }}>
+              {f ? "No matches" : "No remote branches"}
+            </p>
+          ) : (
+            remote.map(row)
+          )}
+        </Group>
       </div>
 
-      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu)} onClose={() => setMenu(null)} />}
+      {menu && (
+        <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu)} onClose={() => setMenu(null)} />
+      )}
 
       {prompt &&
         (() => {
-          const b = prompt.branch;
           const common = { x: prompt.x, y: prompt.y, onClose: () => setPrompt(null) };
+          const b = prompt.branch;
+          if (!b) {
+            return (
+              <PromptPopover
+                {...common}
+                title={`New branch from ${newFrom.length === 40 ? newFrom.slice(0, 7) : newFrom}`}
+                withInput
+                placeholder="branch name"
+                confirmLabel="Create"
+                onConfirm={async (v) => {
+                  await createBranch(repoId, v, newFrom);
+                  onToast(`Created ${v}`);
+                  onChanged();
+                }}
+              />
+            );
+          }
           if (prompt.kind === "new") {
             return (
               <PromptPopover
@@ -457,6 +430,6 @@ export const BranchPane = memo(function BranchPane({
             />
           );
         })()}
-    </div>
+    </aside>
   );
 });

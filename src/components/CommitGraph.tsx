@@ -16,16 +16,17 @@ import {
   getLog,
   type CommitDetail,
   type CommitInfo,
-  type ThemeName,
 } from "../lib/ipc";
 import { laneColor, layoutGraph, type GraphLayout, type GraphRow } from "../lib/graph";
 import { relTime } from "../lib/relTime";
-import { ContextMenu, PromptPopover, type MenuItem } from "./ContextMenu";
+import { ContextMenu, Dialog, PromptPopover, type MenuItem } from "./ContextMenu";
 import { DiffView, FileRow } from "./diff";
+import { hueFor } from "./Header";
+import { Icon } from "./Icon";
 
-const ROW_H = 28;
-const LANE_W = 12;
-const DETAIL_H = 236;
+// Row height matches the prototype's --row (35px); the virtual list needs it fixed.
+const ROW_H = 35;
+const LANE_W = 15;
 const OVERSCAN = 8;
 const MAX_RAIL_LANES = 8; // rail column stops growing past this; extra lanes clip
 
@@ -39,203 +40,184 @@ function sameCommits(a: CommitInfo[], b: CommitInfo[]): boolean {
   );
 }
 
-function railX(lane: number): number {
-  return 6 + lane * LANE_W;
-}
+const railX = (lane: number) => 9 + lane * LANE_W;
 
-function Rail({ row, railW, theme }: { row: GraphRow; railW: number; theme: ThemeName }) {
-  const cx = railX(row.lane);
-  const cy = ROW_H / 2;
+// Prototype geometry: a 36-unit-high viewBox stretched to the row, lanes 15 apart,
+// edges as cubic curves into and out of the node at y=18.
+function Rail({ row, railW }: { row: GraphRow; railW: number }) {
+  const L = railX(row.lane);
   const paths: ReactNode[] = [];
-  for (const j of row.passes) {
-    paths.push(<path key={`p${j}`} d={`M ${railX(j)} 0 V ${ROW_H}`} style={{ stroke: laneColor(j) }} />);
-  }
+  for (const j of row.passes)
+    paths.push(<path key={`p${j}`} d={`M${railX(j)} 0V36`} style={{ stroke: laneColor(j) }} />);
   for (const j of row.ins) {
-    const d =
-      j === row.lane
-        ? `M ${cx} 0 V ${cy}`
-        : `M ${railX(j)} 0 Q ${railX(j)} ${cy} ${cx} ${cy}`;
-    paths.push(<path key={`i${j}`} d={d} style={{ stroke: laneColor(j) }} />);
+    const x = railX(j);
+    paths.push(
+      <path key={`i${j}`} d={`M${x} 0C${x} 12 ${L} 6 ${L} 18`} style={{ stroke: laneColor(j) }} />,
+    );
   }
   for (const j of row.outs) {
-    const d =
-      j === row.lane
-        ? `M ${cx} ${cy} V ${ROW_H}`
-        : `M ${cx} ${cy} Q ${railX(j)} ${cy} ${railX(j)} ${ROW_H}`;
-    paths.push(<path key={`o${j}`} d={d} style={{ stroke: laneColor(j) }} />);
-  }
-  const isMerge = row.outs.length > 1;
-  const c = laneColor(row.lane);
-  // Terminal reads as a TUI: square nodes with a faint neon glow.
-  const glow = theme === "terminal" ? { filter: `drop-shadow(0 0 1.8px ${c})` } : undefined;
-  const node =
-    theme === "terminal" ? (
-      isMerge ? (
-        <rect x={cx - 3} y={cy - 3} width={6} height={6} strokeWidth={1.6} className="fill-surface" style={{ stroke: c, ...glow }} />
-      ) : (
-        <rect x={cx - 3} y={cy - 3} width={6} height={6} style={{ fill: c, ...glow }} />
-      )
-    ) : isMerge ? (
-      <circle cx={cx} cy={cy} r={3} strokeWidth={1.5} className="fill-surface" style={{ stroke: c }} />
-    ) : (
-      <circle cx={cx} cy={cy} r={3} style={{ fill: c }} />
+    const x = railX(j);
+    paths.push(
+      <path
+        key={`o${j}`}
+        d={`M${L} 18C${L} 30 ${x} 24 ${x} 36`}
+        style={{ stroke: laneColor(j) }}
+      />,
     );
+  }
+  const c = laneColor(row.lane);
   return (
-    <svg width={railW} height={ROW_H} className="shrink-0 overflow-hidden">
-      <g fill="none" strokeWidth={1.5}>
-        {paths}
-      </g>
-      {node}
+    <svg
+      aria-hidden="true"
+      className="rail"
+      width={railW}
+      height={ROW_H}
+      viewBox={`0 0 ${railW} 36`}
+      preserveAspectRatio="none"
+      fill="none"
+      strokeWidth={1.8}
+    >
+      {paths}
+      <circle
+        cx={L}
+        cy={18}
+        r={4.1}
+        style={{ stroke: c, fill: row.outs.length > 1 ? "var(--bg)" : c }}
+      />
     </svg>
   );
 }
 
-// `full` drops the inline width cap so the whole ref name shows — used in the
-// overflow popover where there's no neighboring content to crowd.
-function RefPill({
-  r,
-  theme,
-  full,
-  onCopy,
-}: {
-  r: string;
-  theme: ThemeName;
-  full?: boolean;
-  onCopy: (name: string) => void;
-}) {
-  const isTag = r.startsWith("tag:");
-  const label = isTag ? r.slice(4) : r;
-  const copyProps = {
-    title: `Copy ${label}`,
-    onClick: (e: MouseEvent) => {
-      e.stopPropagation(); // don't toggle the row
-      onCopy(label);
-    },
-  };
-  // Terminal drops the pill chrome for bracketed tags — [branch] / <tag>.
-  if (theme === "terminal") {
-    return (
-      <button
-        {...copyProps}
-        className={`cursor-pointer text-left font-mono text-[9.5px] hover:underline leading-[14px] font-semibold ${
-          full ? "whitespace-nowrap" : "max-w-[110px] shrink-0 truncate"
-        } ${isTag ? "text-tag-fg" : "text-pill-fg"}`}
-      >
-        {isTag ? `<${label}>` : `[${label}]`}
-      </button>
-    );
-  }
-  return (
-    <button
-      {...copyProps}
-      className={`cursor-pointer rounded-sm px-1 text-left text-[9px] hover:brightness-110 leading-[14px] font-medium ${
-        full ? "whitespace-nowrap" : "max-w-[76px] shrink-0 truncate"
-      } ${isTag ? "bg-tag text-tag-fg" : "bg-pill text-pill-fg"}`}
-    >
-      {label}
-    </button>
-  );
+const refLabel = (r: string) => (r.startsWith("tag:") ? r.slice(4) : r);
+
+/** The one ref a row shows: a local branch or tag first, then a remote. */
+function pickRef(refs: string[], remotes: ReadonlySet<string>): string | null {
+  const real = refs.filter((r) => r !== "HEAD");
+  return real.find((r) => !remotes.has(r)) ?? real[0] ?? null;
 }
 
-// Memoized: the list re-renders as it scrolls, and these
-// render every file row and any open 600-line diff. Their props are stable.
-const DetailPanel = memo(function DetailPanel({
-  top,
+const ago = (unix: number) => {
+  const t = relTime(unix);
+  return t === "now" ? "just now" : `${t} ago`;
+};
+
+// Memoized: the list re-renders as it scrolls; this renders the file list.
+const Inspector = memo(function Inspector({
   repoId,
+  hash,
   detail,
+  onBack,
+  onClose,
+  onMenu,
   onToast,
 }: {
-  top: number;
   repoId: string;
+  hash: string;
   detail: CommitDetail | null;
+  onBack: () => void;
+  onClose: () => void;
+  onMenu: (e: MouseEvent<HTMLElement>) => void;
   onToast: (msg: string) => void;
 }) {
-  const [openDiff, setOpenDiff] = useState<string | null>(null);
-  const [diffText, setDiffText] = useState<string | null>(null);
+  const [openDiff, setOpenDiff] = useState<{ path: string; text: string | null } | null>(null);
+  // Identifies the diff on screen, so a slow load for another file can't land.
+  const openKey = useRef<string | null>(null);
+  openKey.current = openDiff ? `${hash}\n${openDiff.path}` : null;
 
-  // Collapse any open diff when the panel switches to another commit.
-  const hash = detail?.hash;
-  useEffect(() => {
-    setOpenDiff(null);
-    setDiffText(null);
-  }, [hash]);
-
-  // Identifies the diff currently on screen. The panel is reused across commits
-  // (expandedHash swaps without unmounting), so the guard needs the hash too.
-  const openKeyRef = useRef<string | null>(null);
-  openKeyRef.current = hash && openDiff ? `${hash}\n${openDiff}` : null;
-
-  const toggleDiff = (path: string) => {
-    if (!hash) return;
-    if (openDiff === path) {
-      setOpenDiff(null);
-      setDiffText(null);
-      return;
-    }
-    setOpenDiff(path);
-    setDiffText(null); // DiffView renders its loading state on null
+  const showDiff = (path: string) => {
+    setOpenDiff({ path, text: null }); // DiffView renders its loading state on null
     const key = `${hash}\n${path}`;
     diffCommitFile(repoId, hash, path)
-      .then((t) => {
-        if (openKeyRef.current === key) setDiffText(t);
+      .then((text) => {
+        if (openKey.current === key) setOpenDiff({ path, text });
       })
       .catch((e: unknown) => {
         onToast(String(e));
-        if (openKeyRef.current === key) setOpenDiff(null);
+        if (openKey.current === key) setOpenDiff(null);
       });
   };
 
   return (
-    <div
-      className="absolute inset-x-0 z-10 overflow-y-auto border-y border-edge bg-panel2 px-3 py-2"
-      style={{ top, height: DETAIL_H }}
-      onContextMenu={(e) => e.stopPropagation()}
-    >
+    <aside className="inspector" data-sub="commit">
+      <div className="bar slim">
+        <button className="ib sm only-medium" title="Return to history" onClick={onBack}>
+          <Icon name="back" size={15} />
+        </button>
+        <button
+          className="btn tight"
+          title="Copy commit hash"
+          onClick={() => {
+            void navigator.clipboard.writeText(hash);
+            onToast("Hash copied");
+          }}
+        >
+          <Icon name="commit" size={15} />
+          <code>{hash.slice(0, 7)}</code>
+          <Icon name="copy" size={13} />
+        </button>
+        <div className="grow" />
+        <button className="ib sm" title="Commit actions" onClick={onMenu}>
+          <Icon name="ellipsis" size={16} />
+        </button>
+        <button className="ib sm not-medium" title="Close details" onClick={onClose}>
+          <Icon name="x" size={16} />
+        </button>
+      </div>
       {!detail ? (
-        <div className="text-[11px] text-faint">Loading…</div>
+        <div className="blank">Loading…</div>
       ) : (
-        <>
-          <div className="flex items-center gap-2">
-            <button
-              title="Copy full hash"
-              className="max-w-full cursor-pointer truncate rounded-sm font-mono text-[11px] text-muted hover:bg-hover hover:text-fg"
-              onClick={() => {
-                void navigator.clipboard.writeText(detail.hash);
-                onToast("Hash copied");
-              }}
-            >
-              {detail.hash}
-            </button>
+        <div className="scroll">
+          <div className="detailTop select-text">
+            <h2>{detail.subject}</h2>
+            {detail.body.trim() !== "" && (
+              <p className="whitespace-pre-wrap">{detail.body.trim()}</p>
+            )}
+            <div className="row byline" title={detail.authorEmail}>
+              <span className="avatar" style={{ ["--t" as string]: hueFor(detail.authorName) }}>
+                {detail.authorName
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((w) => w[0])
+                  .join("")
+                  .toUpperCase()}
+              </span>
+              <span>{detail.authorName}</span>
+              <span className="meta" title={new Date(detail.timestamp * 1000).toLocaleString()}>
+                {ago(detail.timestamp)}
+              </span>
+            </div>
           </div>
-          <div className="mt-1.5 text-[12px] font-medium select-text">{detail.subject}</div>
-          {detail.body.trim() !== "" && (
-            <pre className="mt-1 font-sans text-[11.5px] whitespace-pre-wrap text-muted select-text">
-              {detail.body.trim()}
-            </pre>
-          )}
-          <div className="mt-1.5 text-[11px] text-muted select-text">
-            {`${detail.authorName} <${detail.authorEmail}>`}
-            <span className="mx-1 text-faint">·</span>
-            {new Date(detail.timestamp * 1000).toLocaleString()}
+          <div className="bar slim topline">
+            <h3 className="grow">
+              {detail.files.length} {detail.files.length === 1 ? "file" : "files"} changed
+            </h3>
           </div>
-          <div className="mt-2 border-t border-edge pt-1.5">
+          <div className="padlist">
             {detail.files.length === 0 ? (
-              <div className="text-[11px] text-faint">No files changed</div>
+              <p className="meta" style={{ padding: "0 10px" }}>
+                No files changed
+              </p>
             ) : (
               detail.files.map((f) => (
-                <div key={f.path}>
-                  <FileRow f={f} onToggleDiff={() => toggleDiff(f.path)} />
-                  {openDiff === f.path && <DiffView text={diffText} />}
-                </div>
+                <FileRow
+                  key={f.path}
+                  f={f}
+                  selected={openDiff?.path === f.path}
+                  onToggleDiff={() => showDiff(f.path)}
+                />
               ))
             )}
           </div>
-        </>
+        </div>
       )}
-    </div>
+      {openDiff && (
+        <Dialog title={openDiff.path} big onClose={() => setOpenDiff(null)}>
+          <DiffView text={openDiff.text} />
+        </Dialog>
+      )}
+    </aside>
   );
 });
-
 
 export const CommitGraph = memo(function CommitGraph({
   repoId,
@@ -243,8 +225,11 @@ export const CommitGraph = memo(function CommitGraph({
   refs,
   pageSize,
   refreshKey,
-  theme,
   search,
+  head,
+  remotes,
+  currentBranch,
+  marks,
   reviewBranch,
   onMarkReviewed,
   onToast,
@@ -255,8 +240,15 @@ export const CommitGraph = memo(function CommitGraph({
   refs: string[];
   pageSize: number;
   refreshKey: number;
-  theme: ThemeName;
-  search: string; // raw text from the header's search box
+  search: string; // raw text from the search box
+  /** Pane header (title bar, search row, uncommitted-changes card). */
+  head: ReactNode;
+  /** Remote branch names, so a row's pill prefers a local ref. */
+  remotes: ReadonlySet<string>;
+  /** The focused worktree's branch: its pill gets a ring and dot. */
+  currentBranch: string | null;
+  /** Review checkpoints by commit hash → tooltip. */
+  marks: ReadonlyMap<string, string>;
   /** Branch a "Mark reviewed here" checkpoint applies to (the focused one); null hides it. */
   reviewBranch: string | null;
   onMarkReviewed: (hash: string) => void;
@@ -267,10 +259,14 @@ export const CommitGraph = memo(function CommitGraph({
   const [loading, setLoading] = useState(true);
   const [done, setDone] = useState(false);
   // First row under the viewport's top edge, not raw scrollTop: the list renders
-  // when this changes (every 28 px), not on every scroll event.
+  // when this changes (every row), not on every scroll event.
   const [scrollRow, setScrollRow] = useState(0);
   const [viewH, setViewH] = useState(400);
-  const [expandedHash, setExpandedHash] = useState<string | null>(null);
+  // Inspected commit. Wide layouts show it beside the graph; the popover swaps the
+  // graph for it only after a click (`narrowOpen`), so the default pick stays hidden.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [closed, setClosed] = useState(false);
+  const [narrowOpen, setNarrowOpen] = useState(false);
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; commit: CommitInfo } | null>(null);
   const [prompt, setPrompt] = useState<{ x: number; y: number; hash: string } | null>(null);
@@ -287,8 +283,6 @@ export const CommitGraph = memo(function CommitGraph({
   // Bumped on every repo/refs switch; in-flight loadMore pages from a previous
   // query check it before appending (else they'd land in the new list).
   const queryGenRef = useRef(0);
-  const expandedHashRef = useRef<string | null>(null);
-  expandedHashRef.current = expandedHash;
   const lenRef = useRef(0);
   lenRef.current = commits.length;
   const commitsRef = useRef(commits);
@@ -306,8 +300,9 @@ export const CommitGraph = memo(function CommitGraph({
     setCommits([]);
     setDone(false);
     setLoading(true);
-    setExpandedHash(null);
-    setDetail(null);
+    setPicked(null);
+    setClosed(false);
+    setNarrowOpen(false);
     setScrollRow(0);
     containerRef.current?.scrollTo(0, 0);
     getLog(repoId, refs, 0, pageSize, query)
@@ -369,6 +364,36 @@ export const CommitGraph = memo(function CommitGraph({
     return () => ro.disconnect();
   }, []);
 
+  // The inspected commit: the user's pick, else the newest (the prototype opens on
+  // the tip). A pick that a refresh dropped falls back to the tip too.
+  const selHash =
+    (picked && commits.some((c) => c.hash === picked) ? picked : commits[0]?.hash) ?? null;
+  const shown = selHash !== null && !closed ? selHash : null;
+  useEffect(() => {
+    if (!shown) return setDetail(null);
+    let live = true;
+    getCommit(repoId, shown)
+      .then((d) => {
+        if (live) setDetail(d);
+      })
+      .catch((e: unknown) => {
+        if (live) onToast(String(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [repoId, shown, refreshKey, onToast]);
+
+  // Escape returns the popover from a commit to the graph.
+  useEffect(() => {
+    if (!narrowOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setNarrowOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [narrowOpen]);
+
   // Searching hides the rail, and a filtered list's missing parents made this
   // quadratic: 415 ms per page at 2,000 results (measured). Otherwise a loaded page
   // continues the previous layout instead of redoing it (loadMore appends).
@@ -382,34 +407,7 @@ export const CommitGraph = memo(function CommitGraph({
     layoutRef.current = { commits, layout };
     return layout;
   }, [commits, searching]);
-  const fullRailW = maxLanes * LANE_W + 4;
-  // User-dragged rail width; null = auto (capped at MAX_RAIL_LANES). Never wider than the graph needs.
-  const [railOverride, setRailOverride] = useState<number | null>(() => {
-    const n = Number(localStorage.getItem("bv.railWidth"));
-    return n > 0 ? n : null;
-  });
-  const railW = Math.min(railOverride ?? Math.min(maxLanes, MAX_RAIL_LANES) * LANE_W + 4, fullRailW);
-  const startRailResize = (e: MouseEvent) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startW = railW;
-    const move = (ev: globalThis.MouseEvent) =>
-      setRailOverride(Math.min(Math.max(startW + ev.clientX - startX, LANE_W + 4), fullRailW));
-    const up = () => {
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
-      setRailOverride((w) => {
-        if (w !== null) localStorage.setItem("bv.railWidth", String(w));
-        return w;
-      });
-    };
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
-  };
-  const resetRail = () => {
-    setRailOverride(null);
-    localStorage.removeItem("bv.railWidth");
-  };
+  const railW = Math.min(maxLanes, MAX_RAIL_LANES) * LANE_W + 5;
 
   const loadMore = () => {
     if (loadingMoreRef.current || done || loading) return;
@@ -440,22 +438,13 @@ export const CommitGraph = memo(function CommitGraph({
     if (el.scrollTop + el.clientHeight > el.scrollHeight - ROW_H * 12) loadMore();
   };
 
-  const toggleExpand = (c: CommitInfo) => {
-    if (expandedHash === c.hash) {
-      setExpandedHash(null);
-      setDetail(null);
-      return;
-    }
-    setExpandedHash(c.hash);
-    setDetail(null);
-    getCommit(repoId, c.hash)
-      .then((d) => {
-        if (expandedHashRef.current === d.hash) setDetail(d);
-      })
-      .catch((e: unknown) => {
-        onToast(String(e));
-        if (expandedHashRef.current === c.hash) setExpandedHash(null);
-      });
+  // Clicking the open commit again closes the side panel (wide); any click opens
+  // it full-size in the popover.
+  const pick = (c: CommitInfo) => {
+    const wide = (containerRef.current?.closest(".window")?.clientWidth ?? 0) > 780;
+    setClosed(wide && c.hash === shown);
+    setPicked(c.hash);
+    setNarrowOpen(true);
   };
 
   const openMenu = (e: MouseEvent, c: CommitInfo) => {
@@ -473,6 +462,7 @@ export const CommitGraph = memo(function CommitGraph({
     { label: "Copy message", onClick: () => copy(m.commit.subject, "Message copied") },
     {
       label: "Create branch here…",
+      divider: true,
       onClick: () => setPrompt({ x: m.x, y: m.y, hash: m.commit.hash }),
     },
     ...(reviewBranch
@@ -495,15 +485,11 @@ export const CommitGraph = memo(function CommitGraph({
     },
   ];
 
-  // ---- virtualization math (single expandable detail panel shifts rows below it)
-  const expIdx = expandedHash === null ? -1 : commits.findIndex((c) => c.hash === expandedHash);
+  // ---- virtualization math
   const scrollTop = scrollRow * ROW_H; // ≤ 1 row above the real top; OVERSCAN covers it
-  // A refresh must keep the expanded commit too, or its panel would vanish.
-  depthRef.current = Math.max(Math.ceil((scrollTop + viewH) / ROW_H) + OVERSCAN, expIdx + 1);
-  const detailOffset = expIdx >= 0 ? DETAIL_H : 0;
-  const totalH = commits.length * ROW_H + detailOffset + (done ? 0 : ROW_H);
-  const rowTop = (i: number) => i * ROW_H + (expIdx >= 0 && i > expIdx ? DETAIL_H : 0);
-  const first = Math.max(0, Math.floor((scrollTop - detailOffset) / ROW_H) - OVERSCAN);
+  depthRef.current = Math.ceil((scrollTop + viewH) / ROW_H) + OVERSCAN;
+  const totalH = commits.length * ROW_H + (done ? 0 : ROW_H);
+  const first = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN);
   const last = Math.min(commits.length - 1, Math.ceil((scrollTop + viewH) / ROW_H) + OVERSCAN);
 
   const visible: ReactNode[] = [];
@@ -511,94 +497,104 @@ export const CommitGraph = memo(function CommitGraph({
     const c = commits[i];
     const row = rows[i]; // undefined while searching (no layout)
     if (!c) break;
-    const isExpanded = i === expIdx;
-    const pills = c.refs.slice(0, 2);
-    const extraPills = c.refs.length - pills.length;
+    const ref = pickRef(c.refs, remotes);
+    const name = ref && refLabel(ref);
+    const isTag = ref?.startsWith("tag:") ?? false;
+    const current = ref !== null && ref === currentBranch;
+    // With the rail, a pill takes its lane's colour; without, tag/current/other tones.
+    const tone = row ? "" : isTag ? "orange" : current ? "green" : "sky";
+    const mark = marks.get(c.hash);
     visible.push(
       <div
         key={c.hash}
-        className={`absolute inset-x-0 flex cursor-default items-center gap-1.5 pr-2 ${
-          isExpanded ? "bg-sel" : "hover:bg-hover"
-        }`}
-        style={{ top: rowTop(i), height: ROW_H }}
-        onClick={() => toggleExpand(c)}
+        className={`commitrow ${c.hash === shown ? "selected" : ""}`}
+        style={{ position: "absolute", left: 0, right: 0, top: i * ROW_H }}
         onContextMenu={(e) => openMenu(e, c)}
       >
-        {row ? <Rail row={row} railW={railW} theme={theme} /> : <span className="w-1.5 shrink-0" />}
-        <span className="min-w-0 flex-1 truncate text-[12px]" title={c.subject}>
-          {c.subject}
-        </span>
-        {pills.map((r) => (
-          <RefPill key={r} r={r} theme={theme} onCopy={(n) => copy(n, "Name copied")} />
-        ))}
-        {extraPills > 0 && (
-          <span className="group/refs relative shrink-0 cursor-help rounded-sm bg-panel2 px-1 text-[9px] leading-[14px] text-faint transition-colors hover:text-fg">
-            +{extraPills}
-            <span className="absolute top-full right-0 z-20 mt-1 hidden before:absolute before:inset-x-0 before:-top-1.5 before:h-1.5 min-w-max flex-col items-start gap-1 rounded-md border border-edge bg-panel p-1.5 shadow-xl shadow-black/20 group-hover/refs:flex">
-              {c.refs.slice(2).map((r) => (
-                <RefPill key={r} r={r} theme={theme} full onCopy={(n) => copy(n, "Name copied")} />
-              ))}
+        <button className="grow" title={c.subject} onClick={() => pick(c)}>
+          {row ? <Rail row={row} railW={railW} /> : <Icon name="commit" size={15} />}
+          <span className="name">{c.subject}</span>
+          {mark && (
+            <span className="ckpt sky" title={mark}>
+              <Icon name="pinmark" size={12} />
             </span>
-          </span>
+          )}
+        </button>
+        {ref && (
+          <button
+            className={`chip ${tone} ${current ? "current" : ""}`}
+            style={row ? { color: laneColor(row.lane) } : undefined}
+            title={`${current ? "Current branch · " : ""}${c.refs.map(refLabel).join(", ")}\nClick to copy`}
+            onClick={() => copy(name!, "Name copied")}
+          >
+            {current && <i className="pip green" />}
+            <Icon name={isTag ? "tag" : "branch"} size={11} />
+            <span className="name">{name}</span>
+          </button>
         )}
         <button
-          title="Copy full hash"
-          onClick={(e) => {
-            e.stopPropagation(); // don't toggle the row
-            copy(c.hash, "Hash copied");
-          }}
-          className="shrink-0 cursor-pointer rounded-sm font-mono text-[10px] text-faint tabular-nums hover:bg-hover hover:text-fg"
+          className="hash mono"
+          title={`Copy ${c.hash}`}
+          onClick={() => copy(c.hash, "Hash copied")}
         >
           {c.hash.slice(0, 7)}
         </button>
-        <span className="w-[26px] shrink-0 text-right text-[10px] whitespace-nowrap text-faint tabular-nums">
-          {relTime(c.timestamp)}
-        </span>
+        <span className="when">{relTime(c.timestamp)}</span>
       </div>,
     );
   }
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col">
-      <div className="relative min-h-0 flex-1">
-      {/* Container stays mounted across empty/loading states so the ResizeObserver keeps tracking. */}
-      <div ref={containerRef} className="h-full overflow-y-auto" onScroll={onScroll}>
-        {commits.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-[12px] text-faint">
-            {loading ? "Loading commits…" : searching ? "No matching commits" : "No commits"}
-          </div>
-        ) : (
-          <div className="relative" style={{ height: totalH }}>
-            {visible}
-            {expIdx >= 0 && (
-              <DetailPanel
-                top={rowTop(expIdx) + ROW_H}
-                repoId={repoId}
-                detail={detail}
-                onToast={onToast}
-              />
-            )}
-            {!done && (
-              <div
-                className="absolute inset-x-0 flex items-center justify-center text-[11px] text-faint"
-                style={{ top: totalH - ROW_H, height: ROW_H }}
-              >
-                Loading more…
-              </div>
-            )}
-          </div>
-        )}
+    <div className={`view ${narrowOpen ? "detail-open" : ""}`}>
+      <div className="stack grow graphPane">
+        {head}
+        {/* Container stays mounted across empty/loading states so the ResizeObserver keeps tracking. */}
+        <div ref={containerRef} className="scroll graphscroll" onScroll={onScroll}>
+          {commits.length === 0 ? (
+            <div className="blank h-full">
+              <Icon name={searching ? "search" : "commit"} size={26} />
+              <h2>
+                {loading ? "Loading commits…" : searching ? "No matching commits" : "No commits"}
+              </h2>
+              {!loading && searching && <p>Try a message or a hash.</p>}
+            </div>
+          ) : (
+            <div className="relative" style={{ height: totalH }}>
+              {visible}
+              {!done && (
+                <div
+                  className="blank"
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    right: 0,
+                    top: totalH - ROW_H,
+                    padding: 8,
+                  }}
+                >
+                  Loading more…
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
-      {commits.length > 0 && !searching && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize commit graph"
-          title="Drag to resize graph · double-click to reset"
-          onMouseDown={startRailResize}
-          onDoubleClick={resetRail}
-          className="absolute inset-y-0 z-[5] w-[3px] cursor-col-resize hover:bg-accent/50 active:bg-accent/70"
-          style={{ left: railW - 1 }}
+      {shown && (
+        <Inspector
+          repoId={repoId}
+          hash={shown}
+          detail={detail?.hash === shown ? detail : null}
+          onBack={() => setNarrowOpen(false)}
+          onClose={() => {
+            setClosed(true);
+            setNarrowOpen(false);
+          }}
+          onMenu={(e) => {
+            const c = commits.find((x) => x.hash === shown);
+            const r = e.currentTarget.getBoundingClientRect();
+            if (c) setMenu({ x: r.right - 232, y: r.bottom + 4, commit: c });
+          }}
+          onToast={onToast}
         />
       )}
 
@@ -621,7 +617,6 @@ export const CommitGraph = memo(function CommitGraph({
           onClose={() => setPrompt(null)}
         />
       )}
-      </div>
     </div>
   );
 });

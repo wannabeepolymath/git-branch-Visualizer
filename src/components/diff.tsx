@@ -1,57 +1,68 @@
 // File rows and diffs shared by History, Changes, Compare and Reviews.
 import type { ReactNode } from "react";
-import { DIFF_TRUNCATED, type FileChange } from "../lib/ipc";
+import type { FileChange } from "../lib/ipc";
+import { parseDiff } from "../lib/parseDiff";
 
+/** Status letter tone: added green, deleted/conflicted red, renamed pink, else orange. */
 export function statusColor(status: string): string {
   switch (status.charAt(0)) {
     case "A":
-      return "text-add";
+    case "?": // untracked (new file)
+      return "green";
     case "D":
-      return "text-del";
-    case "M":
-      return "text-mod";
+    case "U": // merge conflict
+      return "red";
     case "R":
     case "C":
       return "text-ren";
-    case "?":
-      return "text-add"; // untracked (new file)
-    case "U":
-      return "text-warn"; // merge conflict
     default:
-      return "text-muted";
+      return "orange";
   }
+}
+
+/** "+12 −3" line counts; null counts (binary) show nothing. */
+export function Stat({ add, del }: { add: number | null; del: number | null }) {
+  if (add === null || del === null) return null;
+  return (
+    <span className="stat">
+      <span className={add ? "green" : "meta"}>+{add}</span>
+      <span className={del ? "red" : "meta"}>−{del}</span>
+    </span>
+  );
 }
 
 export function FileRow({
   f,
+  selected = false,
+  stat,
   actions,
   actionsVisible,
   onToggleDiff,
 }: {
   f: FileChange;
+  selected?: boolean;
+  /** Line counts shown after the path. */
+  stat?: ReactNode;
   actions?: ReactNode;
   actionsVisible?: boolean; // keep actions shown even without hover (confirm armed)
   onToggleDiff?: () => void;
 }) {
+  const parts = f.path.split("/");
+  const name = parts.pop();
   return (
-    <div
-      className={`group flex items-center gap-1.5 py-px text-[11px] ${
-        onToggleDiff ? "cursor-pointer" : ""
-      }`}
-      onClick={onToggleDiff}
-    >
-      <span className={`w-3 shrink-0 text-center font-mono font-semibold ${statusColor(f.status)}`}>
-        {f.status.charAt(0)}
-      </span>
-      <span className="min-w-0 flex-1 truncate text-muted" title={f.path}>
-        {f.path}
-      </span>
+    <div className={`file-row group ${selected ? "selected" : ""}`}>
+      <button className="grow" title={f.path} aria-label={f.path} onClick={onToggleDiff}>
+        <span className={`fstatus ${statusColor(f.status)}`}>{f.status.charAt(0)}</span>
+        <span className="path ellipsis">
+          {name} <span className="directory">{parts.join("/")}</span>
+        </span>
+        {stat}
+      </button>
       {actions && (
         <span
-          className={`flex shrink-0 items-center gap-1 ${
-            actionsVisible ? "" : "opacity-0 group-hover:opacity-100"
+          className={`flex shrink-0 items-center gap-0.5 ${
+            actionsVisible ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
           }`}
-          onClick={(e) => e.stopPropagation()}
         >
           {actions}
         </span>
@@ -72,41 +83,41 @@ export function ActBtn({
   danger?: boolean;
 }) {
   return (
-    <button
-      title={title}
-      onClick={onClick}
-      className={`rounded px-1 text-[10px] leading-[15px] ${
-        danger ? "text-del hover:bg-del/10" : "text-muted hover:bg-hover"
-      }`}
-    >
+    <button title={title} onClick={onClick} className={`btn tight ${danger ? "red" : ""}`}>
       {label}
     </button>
   );
 }
 
-function diffLineClass(ln: string): string {
-  if (ln === DIFF_TRUNCATED) return "text-faint";
-  if (ln.startsWith("@@")) return "text-accent";
-  if (ln.startsWith("+++") || ln.startsWith("---")) return "text-faint";
-  if (/^(diff |index |new file|deleted file|rename |similarity |Binary )/.test(ln))
-    return "text-faint";
-  if (ln.startsWith("+")) return "text-add";
-  if (ln.startsWith("-")) return "text-del";
-  return "text-muted";
-}
-
 // The backend sends at most 600 lines, ending in DIFF_TRUNCATED when it cut more.
 export function DiffView({ text }: { text: string | null }) {
-  if (text === null) return <div className="py-1 pl-5 text-[11px] text-faint">Loading diff…</div>;
-  if (text.trim() === "")
-    return <div className="py-1 pl-5 text-[11px] text-faint">No textual changes</div>;
+  if (text === null) return <div className="blank">Loading diff…</div>;
+  const hunks = parseDiff(text);
+  if (hunks.length === 0) return <div className="blank">No textual changes</div>;
   return (
-    <pre className="mt-0.5 mb-1 ml-5 overflow-x-auto rounded border border-edge bg-surface px-2 py-1 font-mono text-[10.5px] leading-[15px] select-text">
-      {text.split("\n").map((ln, i) => (
-        <div key={i} className={diffLineClass(ln)}>
-          {ln || " "}
+    <div className="select-text">
+      {hunks.map((h, i) => (
+        <div key={i} className="hunk">
+          {h.head && (
+            <div className="hunkhead">
+              <code className="ellipsis">{h.head}</code>
+            </div>
+          )}
+          <div className="codeblock">
+            {h.lines.map((l, j) => (
+              <div
+                key={j}
+                className={`codeLine ${l.kind === "+" ? "inserted" : l.kind === "-" ? "removed" : ""}`}
+              >
+                <span className="ln">{l.old}</span>
+                <span className="ln">{l.neu}</span>
+                <span className="sign">{l.kind === "meta" ? "" : l.kind}</span>
+                <code className={l.kind === "meta" ? "meta" : undefined}>{l.text}</code>
+              </div>
+            ))}
+          </div>
         </div>
       ))}
-    </pre>
+    </div>
   );
 }

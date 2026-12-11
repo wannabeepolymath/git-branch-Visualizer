@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type MouseEvent as ReactMouseEvent,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addRepo,
   getBranches,
@@ -29,14 +23,12 @@ import { ChangesView, changeCount, useWorkingStatus } from "./components/Changes
 import { CommitGraph } from "./components/CommitGraph";
 import { CompareView, defaultBase } from "./components/CompareView";
 import { Footer, Header, useBranchMenu, useSync } from "./components/Header";
-import { ContextMenu } from "./components/ContextMenu";
+import { ContextMenu, Dialog } from "./components/ContextMenu";
 import { Icon, type IconName } from "./components/Icon";
 import { ReviewsView, useReviews } from "./components/ReviewsView";
 import { WorktreesView } from "./components/WorktreesView";
 import { SettingsView } from "./components/SettingsView";
 import { Toast, useToast } from "./components/Toast";
-
-const DEFAULT_SIDEBAR_WIDTH = 168;
 
 const TABS = [
   ["history", "History", "graph"],
@@ -76,31 +68,10 @@ export default function App() {
   // Tray "Check for updates" signal. A counter, not a flag, so every click re-checks.
   const [checkUpdates, setCheckUpdates] = useState(0);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [commitSearch, setCommitSearch] = useState(""); // typed in Header, applied by CommitGraph
+  const [commitSearch, setCommitSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [showSidebar, setShowSidebar] = useState(() => localStorage.getItem("bv.sidebar") !== "0");
-  const [sidebarWidth, setSidebarWidth] = useState(() => {
-    const n = Number(localStorage.getItem("bv.sidebarWidth"));
-    return Number.isFinite(n) && n >= 120 ? n : DEFAULT_SIDEBAR_WIDTH;
-  });
-  const startSidebarResize = (e: ReactMouseEvent) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startW = sidebarWidth;
-    const move = (ev: MouseEvent) => {
-      const max = Math.round(window.innerWidth * 0.7);
-      setSidebarWidth(Math.min(Math.max(startW + ev.clientX - startX, 120), max));
-    };
-    const up = () => {
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
-      setSidebarWidth((w) => {
-        localStorage.setItem("bv.sidebarWidth", String(w));
-        return w;
-      });
-    };
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
-  };
+  const [branchesDialog, setBranchesDialog] = useState(false);
   const toggleSidebar = useCallback(
     () =>
       setShowSidebar((v) => {
@@ -109,11 +80,14 @@ export default function App() {
       }),
     [],
   );
+  // Wide windows show the branch list beside the graph; narrow ones (no room for
+  // it, see workspace.css ≤960) open it as a dialog instead.
+  const branchesButton = () => {
+    if ((document.querySelector(".window")?.clientWidth ?? 0) > 960) toggleSidebar();
+    else setBranchesDialog(true);
+  };
   const { toast, show } = useToast();
-  // Reset button: restore window size/position AND the branch panel width to defaults.
   const resetWindow = useCallback(() => {
-    setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
-    localStorage.setItem("bv.sidebarWidth", String(DEFAULT_SIDEBAR_WIDTH));
     recenterWindow().catch((e: unknown) => show(String(e)));
   }, [show]);
 
@@ -170,6 +144,17 @@ export default function App() {
         );
     },
     [focusedBranch, markReviewed, show],
+  );
+  const remotes = useMemo(
+    () => new Set(branches.filter((b) => b.isRemote).map((b) => b.name)),
+    [branches],
+  );
+  const marks = useMemo(
+    () =>
+      new Map(
+        Object.entries(reviews.checkpoints).map(([b, cp]) => [cp.hash, `Reviewed ${b} up to here`]),
+      ),
+    [reviews.checkpoints],
   );
   const compareBase = comparePair?.base ?? defaultBase(branches);
   // A detached focused worktree: its own commit. "HEAD" would resolve in the
@@ -408,18 +393,11 @@ export default function App() {
         settings={settings}
         activeRepo={activeRepo}
         inSettings={view === "settings"}
-        sidebarVisible={showSidebar}
-        onToggleSidebar={toggleSidebar}
         onSwitchRepo={(id) => void switchRepo(id)}
         onAddRepo={() => void addRepository()}
         onToggleSettings={() => setView((v) => (v === "settings" ? "main" : "settings"))}
         onToast={show}
         onResetWindow={resetWindow}
-        commitSearch={commitSearch}
-        onCommitSearch={(q) => {
-          setCommitSearch(q);
-          if (q) setTab("history");
-        }}
         refreshKey={refreshKey}
         onSettingsChange={setSettings}
         branchLabel={branchLabel}
@@ -535,73 +513,116 @@ export default function App() {
               onChanged={refresh}
             />
           ) : (
-            <div className="flex min-h-0 flex-1">
+            <div className="view">
               {showSidebar && (
-                <>
-                  <div style={{ width: sidebarWidth }} className="flex min-w-0 shrink-0">
-                    <BranchPane
-                      key={activeRepo.id}
-                      repoId={activeRepo.id}
-                      branches={branches}
-                      worktrees={worktrees}
-                      focusedWorktreePath={focusedWorktree}
-                      worktreeArg={worktreeArg}
-                      onFocusWorktree={setFocusedWorktree}
-                      openTargets={settings.openTargets}
-                      defaultOpenTarget={settings.defaultOpenTarget}
-                      selectedRefs={selectedRefs}
-                      onSelect={selectRef}
-                      onCompare={openCompare}
-                      showRemoteDefault={settings.showRemoteBranches}
-                      refreshKey={refreshKey}
-                      onToast={show}
-                      onChanged={refresh}
-                    />
-                  </div>
-                  <div
-                    role="separator"
-                    aria-orientation="vertical"
-                    aria-label="Resize branch panel"
-                    onMouseDown={startSidebarResize}
-                    className="-ml-[2px] w-[3px] shrink-0 cursor-col-resize hover:bg-accent/50 active:bg-accent/70"
-                  />
-                </>
-              )}
-              <div className="flex min-w-0 flex-1 flex-col">
-                {dirtyCount > 0 && (
-                  <button
-                    className="flex shrink-0 items-center gap-2 border-b border-edge px-3 py-1.5 text-left hover:bg-hover"
-                    onClick={() => setTab("changes")}
-                  >
-                    <span className="h-2 w-2 shrink-0 rounded-full bg-warn" />
-                    <span className="text-[12px] font-medium">Uncommitted changes</span>
-                    <span className="text-[11px] text-faint">
-                      {[
-                        workStatus?.staged.length ? `${workStatus.staged.length} staged` : null,
-                        workStatus?.unstaged.length
-                          ? `${workStatus.unstaged.length} unstaged`
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                    <span className="ml-auto text-[11px] text-faint">Open Changes →</span>
-                  </button>
-                )}
-                <CommitGraph
+                <BranchPane
+                  key={activeRepo.id}
                   repoId={activeRepo.id}
-                  worktreePath={worktreeArg}
-                  refs={selectedRefs}
-                  pageSize={settings.commitsPerPage > 0 ? settings.commitsPerPage : 200}
+                  branches={branches}
+                  worktrees={worktrees}
+                  focusedWorktreePath={focusedWorktree}
+                  worktreeArg={worktreeArg}
+                  onFocusWorktree={setFocusedWorktree}
+                  selectedRefs={selectedRefs}
+                  onSelect={selectRef}
+                  onCompare={openCompare}
+                  showRemoteDefault={settings.showRemoteBranches}
+                  newFrom={focusedRef}
+                  onHide={toggleSidebar}
                   refreshKey={refreshKey}
-                  theme={theme}
-                  search={commitSearch}
-                  reviewBranch={focusedBranch}
-                  onMarkReviewed={markFocusedReviewed}
                   onToast={show}
                   onChanged={refresh}
                 />
-              </div>
+              )}
+              <CommitGraph
+                repoId={activeRepo.id}
+                worktreePath={worktreeArg}
+                refs={selectedRefs}
+                pageSize={settings.commitsPerPage > 0 ? settings.commitsPerPage : 200}
+                refreshKey={refreshKey}
+                search={commitSearch}
+                remotes={remotes}
+                currentBranch={focusedBranch}
+                marks={marks}
+                reviewBranch={focusedBranch}
+                onMarkReviewed={markFocusedReviewed}
+                onToast={show}
+                onChanged={refresh}
+                head={
+                  <>
+                    <div className="bar">
+                      <button
+                        className={`ib sm ${showSidebar ? "only-medium" : ""}`}
+                        title="Show branches"
+                        onClick={branchesButton}
+                      >
+                        <Icon name="side" size={16} />
+                      </button>
+                      <h1 className="ellipsis">
+                        {selectedRefs.length ? selectedRefs.join(", ") : "Commit history"}
+                      </h1>
+                      {focusedBranch && reviews.checkpoints[focusedBranch] && (
+                        <button
+                          className={`btn tight ckbtn ${reviews.states[focusedBranch]?.new ? "sky" : ""}`}
+                          title={`Commits on ${focusedBranch} since you last reviewed it`}
+                          onClick={() => setTab("reviews")}
+                        >
+                          <Icon name="pinmark" size={14} />
+                          <span className="not-small">Reviewed ·</span>
+                          {reviews.states[focusedBranch]?.new ?? 0} since
+                        </button>
+                      )}
+                      <button
+                        className={`ib sm ${searchOpen || commitSearch ? "on" : ""}`}
+                        title="Search commits"
+                        onClick={() => setSearchOpen((o) => !o || commitSearch !== "")}
+                      >
+                        <Icon name="search" size={16} />
+                      </button>
+                    </div>
+                    {(searchOpen || commitSearch !== "") && (
+                      <div className="searchrow">
+                        <label className="ctrl">
+                          <Icon name="search" size={15} />
+                          <input
+                            autoFocus
+                            value={commitSearch}
+                            placeholder="Message or hash"
+                            aria-label="Search commits"
+                            onChange={(e) => setCommitSearch(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                setCommitSearch("");
+                                setSearchOpen(false);
+                              }
+                            }}
+                          />
+                        </label>
+                        <button
+                          className="ib sm"
+                          title="Clear search"
+                          onClick={() => {
+                            setCommitSearch("");
+                            setSearchOpen(false);
+                          }}
+                        >
+                          <Icon name="x" size={15} />
+                        </button>
+                      </div>
+                    )}
+                    {dirtyCount > 0 && (
+                      <button className="working" onClick={() => setTab("changes")}>
+                        <i className="pip orange" />
+                        <span className="ellipsis grow">Uncommitted changes</span>
+                        <span className="meta">
+                          {dirtyCount} {dirtyCount === 1 ? "file" : "files"}
+                        </span>
+                        <Icon name="right" size={13} />
+                      </button>
+                    )}
+                  </>
+                }
+              />
             </div>
           )}
         </>
@@ -621,6 +642,34 @@ export default function App() {
         />
       )}
       {branchMenu.menu}
+      {branchesDialog && activeRepo && (
+        <Dialog title="Branches" onClose={() => setBranchesDialog(false)}>
+          <BranchPane
+            repoId={activeRepo.id}
+            branches={branches}
+            worktrees={worktrees}
+            focusedWorktreePath={focusedWorktree}
+            worktreeArg={worktreeArg}
+            onFocusWorktree={setFocusedWorktree}
+            selectedRefs={selectedRefs}
+            onSelect={(ref, additive) => {
+              selectRef(ref, additive);
+              if (!additive) setBranchesDialog(false);
+            }}
+            onCompare={(b, h) => {
+              setBranchesDialog(false);
+              openCompare(b, h);
+            }}
+            showRemoteDefault={settings.showRemoteBranches}
+            newFrom={focusedRef}
+            onHide={() => setBranchesDialog(false)}
+            inDialog
+            refreshKey={refreshKey}
+            onToast={show}
+            onChanged={refresh}
+          />
+        </Dialog>
+      )}
       {openIn && activeRepo && (
         <ContextMenu
           x={openIn.x}
