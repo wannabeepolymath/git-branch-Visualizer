@@ -132,6 +132,10 @@ export const addRepo = (path: string): Promise<RepoInfo> => invoke("add_repo", {
 /** Resolves to the updated settings. */
 export const removeRepo = (repoId: string): Promise<Settings> => invoke("remove_repo", { repoId });
 
+/** Rail order: listed ids first, in order. Resolves to the updated settings. */
+export const reorderRepos = (repoIds: string[]): Promise<Settings> =>
+  invoke("reorder_repos", { repoIds });
+
 /** Resolves to the updated settings. */
 export const setActiveRepo = (repoId: string): Promise<Settings> =>
   invoke("set_active_repo", { repoId });

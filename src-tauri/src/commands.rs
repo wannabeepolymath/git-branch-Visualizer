@@ -243,6 +243,19 @@ pub async fn remove_repo(state: State<'_, AppState>, repo_id: String) -> Result<
     state.snapshot()
 }
 
+/// Reorders the repo list (the header rail's order). Listed ids come first in the
+/// given order; any id not listed keeps its relative place after them.
+#[tauri::command]
+pub async fn reorder_repos(state: State<'_, AppState>, repo_ids: Vec<String>) -> Result<Settings, String> {
+    {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.repos
+            .sort_by_key(|r| repo_ids.iter().position(|id| *id == r.id).unwrap_or(usize::MAX));
+    }
+    save(&state)?;
+    state.snapshot()
+}
+
 /// Returns the updated settings, saving the frontend a `get_settings` round trip.
 /// Moves the (single) repo watcher to the new active repo.
 #[tauri::command]

@@ -83,6 +83,7 @@ pub fn run() {
             commands::pick_repo_folder,
             commands::add_repo,
             commands::remove_repo,
+            commands::reorder_repos,
             commands::set_active_repo,
             commands::get_branches,
             commands::get_worktrees,

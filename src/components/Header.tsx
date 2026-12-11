@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   fetchRepo,
   getBranches,
   getStatus,
   pullRepo,
   quitApp,
+  removeRepo,
+  reorderRepos,
   updateSettings,
   type RepoInfo,
   type Settings,
 } from "../lib/ipc";
-import { PromptPopover, useDismiss } from "./ContextMenu";
+import { ContextMenu, PromptPopover, useDismiss } from "./ContextMenu";
 
 function PlusIcon() {
   return (
@@ -241,6 +243,8 @@ export function Header({
   // always shows, even unpinned, so the bar says where you are.
   const hidden = settings.hiddenRepoIds;
   const rail = settings.repos.filter((r) => !hidden.includes(r.id) || r.id === activeRepo?.id);
+  // The + menu holds only what the bar doesn't show.
+  const offRail = settings.repos.filter((r) => !rail.includes(r));
   const railKey = rail.map((r) => r.id).join("\n");
   const [stats, setStats] = useState<Record<string, RepoStat>>({});
   // ponytail: re-reads every rail repo (2 git calls each) on each refresh; fine for a
@@ -272,10 +276,53 @@ export function Header({
     });
   };
 
+  // Right-click on a rail item; "Remove" asks first (it only forgets the repo —
+  // nothing on disk is touched).
+  const [railMenu, setRailMenu] = useState<{ x: number; y: number; repo: RepoInfo } | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<{ x: number; y: number; repo: RepoInfo } | null>(null);
+
+  // Drag to reorder: pointer events, not HTML5 DnD (the Tauri webview claims drag
+  // events for file drops). The rail previews `dragOrder` live; release saves it.
+  const [dragOrder, setDragOrder] = useState<string[] | null>(null);
+  const itemEls = useRef(new Map<string, HTMLButtonElement>());
+  const justDragged = useRef(false);
+  const railShown = dragOrder ? dragOrder.flatMap((id) => rail.find((r) => r.id === id) ?? []) : rail;
+  const startDrag = (e: ReactPointerEvent, id: string) => {
+    if (e.button !== 0) return;
+    const startX = e.clientX;
+    let order: string[] | null = null;
+    const move = (ev: PointerEvent) => {
+      if (!order && Math.abs(ev.clientX - startX) < 4) return; // still a click
+      const others = rail.map((r) => r.id).filter((x) => x !== id);
+      // New slot = how many other items' midpoints sit left of the pointer.
+      const slot = others.filter((x) => {
+        const b = itemEls.current.get(x)?.getBoundingClientRect();
+        return b !== undefined && b.left + b.width / 2 < ev.clientX;
+      }).length;
+      order = [...others.slice(0, slot), id, ...others.slice(slot)];
+      setDragOrder(order);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      setDragOrder(null);
+      if (!order) return;
+      justDragged.current = true; // swallow the click that follows the release
+      const ids = [...order, ...settings.repos.map((r) => r.id).filter((x) => !order!.includes(x))];
+      const prev = settings;
+      onSettingsChange({ ...settings, repos: ids.flatMap((x) => settings.repos.find((r) => r.id === x) ?? []) });
+      reorderRepos(ids).then(onSettingsChange, (err: unknown) => {
+        onToast(String(err));
+        onSettingsChange(prev);
+      });
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
   // Bring the active project into view on switch or on return from settings.
-  const activeItemRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    activeItemRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (activeRepo) itemEls.current.get(activeRepo.id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeRepo?.id, inSettings]);
 
   const doFetch = () => {
@@ -328,20 +375,35 @@ export function Header({
 
       {!inSettings && rail.length > 0 && (
         <nav aria-label="Projects" className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
-          {rail.map((r) => {
+          {railShown.map((r) => {
             const active = r.id === activeRepo?.id;
+            const pinned = !hidden.includes(r.id);
             const st = stats[r.id];
             const dot = st?.dirty ? "bg-warn" : st?.behind ? "bg-accent" : null;
             return (
               <button
                 key={r.id}
-                ref={active ? activeItemRef : undefined}
+                ref={(el) => {
+                  if (el) itemEls.current.set(r.id, el);
+                  else itemEls.current.delete(r.id);
+                }}
                 aria-current={active ? "true" : undefined}
-                title={`${r.name}${statLabel(st)}\n${r.path}`}
+                title={`${r.name}${statLabel(st)}${pinned ? "" : " (not pinned)"}\n${r.path}\nDrag to reorder · right-click for options`}
                 className={`group relative flex h-[26px] shrink-0 items-center gap-1.5 rounded-md p-[3px] ${
-                  active ? "bg-panel2 pr-2 ring-1 ring-edge ring-inset" : "hover:bg-hover"
-                } ${focusRing}`}
+                  active
+                    ? `bg-panel2 pr-2 ${pinned ? "ring-1 ring-edge ring-inset" : "outline-1 -outline-offset-1 outline-muted outline-dashed"}`
+                    : "hover:bg-hover"
+                } ${dragOrder ? "cursor-grabbing" : ""} ${focusRing}`}
+                onPointerDown={(e) => startDrag(e, r.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setRailMenu({ x: e.clientX, y: e.clientY, repo: r });
+                }}
                 onClick={() => {
+                  if (justDragged.current) {
+                    justDragged.current = false;
+                    return;
+                  }
                   if (!active) onSwitchRepo(r.id);
                 }}
               >
@@ -371,43 +433,44 @@ export function Header({
           {open && (
             <div className="absolute top-full right-2 z-50 mt-1 w-64 max-w-[calc(100%-1rem)] rounded-md border border-edge bg-panel py-1 shadow-xl shadow-black/20">
               <div className="px-3 pt-1 pb-0.5 text-[10px] tracking-wider text-faint uppercase">All projects</div>
-              {settings.repos.length === 0 && (
-                <div className="px-3 py-1.5 text-[11px] text-faint">No repositories yet</div>
+              {offRail.length === 0 && (
+                <div className="px-3 py-1.5 text-[11px] text-faint">
+                  {settings.repos.length === 0 ? "No repositories yet" : "Every project is in the bar"}
+                </div>
               )}
-              {settings.repos.map((r) => {
-                const pinned = !hidden.includes(r.id);
-                return (
-                  <div key={r.id} className="flex items-center gap-1 pr-2 hover:bg-hover">
-                    <button
-                      className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 text-left"
-                      title={r.path}
-                      onClick={() => {
-                        setOpen(false);
-                        if (r.id !== activeRepo?.id) onSwitchRepo(r.id);
-                      }}
-                    >
-                      <Monogram repo={r} />
-                      <span className="min-w-0">
-                        <span
-                          className={`block truncate text-[12px] ${
-                            r.id === activeRepo?.id ? "font-semibold text-accent" : "text-fg"
-                          }`}
-                        >
-                          {r.name}
-                        </span>
-                        <span className="block truncate text-[10px] text-faint">{r.path}</span>
-                      </span>
-                    </button>
-                    <button
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] text-faint hover:bg-hover hover:text-fg ${focusRing}`}
-                      aria-label={`${pinned ? "Unpin" : "Pin"} ${r.name}`}
-                      onClick={() => togglePin(r.id)}
-                    >
-                      {pinned ? "Unpin" : "Pin"}
-                    </button>
-                  </div>
-                );
-              })}
+              {offRail.map((r) => (
+                <div key={r.id} className="flex items-center gap-0.5 pr-1.5 hover:bg-hover">
+                  <button
+                    className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 text-left"
+                    title={r.path}
+                    onClick={() => {
+                      setOpen(false);
+                      onSwitchRepo(r.id);
+                    }}
+                  >
+                    <Monogram repo={r} />
+                    <span className="min-w-0">
+                      <span className="block truncate text-[12px] text-fg">{r.name}</span>
+                      <span className="block truncate text-[10px] text-faint">{r.path}</span>
+                    </span>
+                  </button>
+                  <button
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] text-faint hover:bg-hover hover:text-fg ${focusRing}`}
+                    aria-label={`Pin ${r.name} to the top bar`}
+                    onClick={() => togglePin(r.id)}
+                  >
+                    Pin
+                  </button>
+                  <button
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] text-faint hover:bg-hover hover:text-del ${focusRing}`}
+                    aria-label={`Remove ${r.name}`}
+                    title="Remove from Branch Visualizer"
+                    onClick={(e) => setRemoveTarget({ x: e.clientX, y: e.clientY, repo: r })}
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
               <div className="my-1 border-t border-edge" />
               <button
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-accent hover:bg-hover"
@@ -418,6 +481,11 @@ export function Header({
               >
                 <PlusIcon /> Add repository…
               </button>
+              {rail.length > 1 && (
+                <div className="px-3 pt-0.5 pb-1 text-[10px] text-faint">
+                  Drag projects in the bar to reorder · right-click to unpin or remove
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -432,6 +500,44 @@ export function Header({
         >
           <PowerIcon />
         </IconButton>
+      )}
+      {railMenu && (
+        <ContextMenu
+          x={railMenu.x}
+          y={railMenu.y}
+          onClose={() => setRailMenu(null)}
+          items={[
+            {
+              label: hidden.includes(railMenu.repo.id) ? "Pin to top bar" : "Unpin from top bar",
+              onClick: () => {
+                const { repo } = railMenu;
+                togglePin(repo.id);
+                if (!hidden.includes(repo.id) && repo.id === activeRepo?.id)
+                  onToast(`Unpinned — ${repo.name} moves to the + menu when you switch away`);
+              },
+            },
+            {
+              label: "Remove…",
+              danger: true,
+              onClick: () => setRemoveTarget(railMenu),
+            },
+          ]}
+        />
+      )}
+      {removeTarget && (
+        <PromptPopover
+          x={removeTarget.x}
+          y={removeTarget.y}
+          title={`Remove ${removeTarget.repo.name}? Files on disk stay.`}
+          confirmLabel="Remove"
+          danger
+          onClose={() => setRemoveTarget(null)}
+          onConfirm={async () => {
+            const next = await removeRepo(removeTarget.repo.id);
+            onToast(`Removed ${removeTarget.repo.name}`);
+            onSettingsChange(next);
+          }}
+        />
       )}
       {quitConfirm && (
         <PromptPopover
