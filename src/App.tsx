@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   addRepo,
   getBranches,
@@ -18,12 +24,23 @@ import {
   type WorktreeInfo,
 } from "./lib/ipc";
 import { BranchPane } from "./components/BranchPane";
+import { ChangesView, changeCount, useWorkingStatus } from "./components/ChangesView";
 import { CommitGraph } from "./components/CommitGraph";
 import { Header } from "./components/Header";
 import { SettingsView } from "./components/SettingsView";
 import { Toast, useToast } from "./components/Toast";
 
 const DEFAULT_SIDEBAR_WIDTH = 168;
+
+const TABS = [
+  ["history", "History"],
+  ["changes", "Changes"],
+] as const;
+type Tab = (typeof TABS)[number][0];
+const savedTab = (): Tab => {
+  const t = localStorage.getItem("bv.tab");
+  return TABS.some(([id]) => id === t) ? (t as Tab) : "history";
+};
 
 // ponytail: JSON compare; ~1 ms for 1,000 branches, far less than re-rendering them.
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -38,6 +55,11 @@ export default function App() {
   const [focusedWorktree, setFocusedWorktree] = useState<string>("");
   const [selectedRefs, setSelectedRefs] = useState<string[]>([]);
   const [view, setView] = useState<"main" | "settings">("main");
+  const [tab, setTabState] = useState<Tab>(savedTab);
+  const setTab = useCallback((t: Tab) => {
+    localStorage.setItem("bv.tab", t);
+    setTabState(t);
+  }, []);
   // Tray "Check for updates" signal. A counter, not a flag, so every click re-checks.
   const [checkUpdates, setCheckUpdates] = useState(0);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -111,8 +133,16 @@ export default function App() {
   // backend commands use the repo path directly and skip worktree validation.
   // Actions run in the focused worktree; pass undefined for the registered repo
   // path so the backend uses it directly and skips worktree validation.
-  const worktreeArg =
-    focusedWorktree && focusedWorktree !== repoPath ? focusedWorktree : undefined;
+  const worktreeArg = focusedWorktree && focusedWorktree !== repoPath ? focusedWorktree : undefined;
+
+  const { status: workStatus, reload: reloadStatus } = useWorkingStatus(
+    repoId,
+    worktreeArg,
+    refreshKey,
+    show,
+  );
+  const dirtyCount = changeCount(workStatus);
+  const focusedBranch = worktrees.find((w) => w.path === focusedWorktree)?.branch ?? null;
 
   // null clears to "all branches". additive (⌘/Ctrl-click) toggles a ref in the set; plain click focuses one.
   const selectRef = useCallback((ref: string | null, additive: boolean) => {
@@ -319,7 +349,10 @@ export default function App() {
         onResetWindow={resetWindow}
         worktreeArg={worktreeArg}
         commitSearch={commitSearch}
-        onCommitSearch={setCommitSearch}
+        onCommitSearch={(q) => {
+          setCommitSearch(q);
+          if (q) setTab("history");
+        }}
         refreshKey={refreshKey}
         onSettingsChange={setSettings}
       />
@@ -348,50 +381,110 @@ export default function App() {
           </button>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1">
-          {showSidebar && (
-            <>
-              <div style={{ width: sidebarWidth }} className="flex min-w-0 shrink-0">
-                <BranchPane
-                  key={activeRepo.id}
+        <>
+          <nav
+            aria-label="Views"
+            className="flex h-8 shrink-0 items-stretch gap-4 border-b border-edge px-3"
+          >
+            {TABS.map(([id, label]) => (
+              <button
+                key={id}
+                aria-current={tab === id ? "page" : undefined}
+                onClick={() => setTab(id)}
+                className={`-mb-px flex items-center gap-1.5 border-b-2 text-[12px] font-medium ${
+                  tab === id
+                    ? "border-accent text-fg"
+                    : "border-transparent text-faint hover:text-muted"
+                }`}
+              >
+                {label}
+                {id === "changes" && dirtyCount > 0 && (
+                  <span className="rounded-full bg-warn/15 px-1.5 text-[10px] leading-[15px] text-warn tabular-nums">
+                    {dirtyCount}
+                  </span>
+                )}
+              </button>
+            ))}
+          </nav>
+          {tab === "changes" ? (
+            <ChangesView
+              repoId={activeRepo.id}
+              worktreePath={worktreeArg}
+              branch={focusedBranch}
+              status={workStatus}
+              reload={reloadStatus}
+              confirmActions={settings.confirmActions}
+              onToast={show}
+              onChanged={refresh}
+            />
+          ) : (
+            <div className="flex min-h-0 flex-1">
+              {showSidebar && (
+                <>
+                  <div style={{ width: sidebarWidth }} className="flex min-w-0 shrink-0">
+                    <BranchPane
+                      key={activeRepo.id}
+                      repoId={activeRepo.id}
+                      branches={branches}
+                      worktrees={worktrees}
+                      focusedWorktreePath={focusedWorktree}
+                      worktreeArg={worktreeArg}
+                      onFocusWorktree={setFocusedWorktree}
+                      openTargets={settings.openTargets}
+                      defaultOpenTarget={settings.defaultOpenTarget}
+                      selectedRefs={selectedRefs}
+                      onSelect={selectRef}
+                      showRemoteDefault={settings.showRemoteBranches}
+                      refreshKey={refreshKey}
+                      onToast={show}
+                      onChanged={refresh}
+                    />
+                  </div>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize branch panel"
+                    onMouseDown={startSidebarResize}
+                    className="-ml-[2px] w-[3px] shrink-0 cursor-col-resize hover:bg-accent/50 active:bg-accent/70"
+                  />
+                </>
+              )}
+              <div className="flex min-w-0 flex-1 flex-col">
+                {dirtyCount > 0 && (
+                  <button
+                    className="flex shrink-0 items-center gap-2 border-b border-edge px-3 py-1.5 text-left hover:bg-hover"
+                    onClick={() => setTab("changes")}
+                  >
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-warn" />
+                    <span className="text-[12px] font-medium">Uncommitted changes</span>
+                    <span className="text-[11px] text-faint">
+                      {[
+                        workStatus?.staged.length ? `${workStatus.staged.length} staged` : null,
+                        workStatus?.unstaged.length
+                          ? `${workStatus.unstaged.length} unstaged`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                    <span className="ml-auto text-[11px] text-faint">Open Changes →</span>
+                  </button>
+                )}
+                <CommitGraph
                   repoId={activeRepo.id}
-                  branches={branches}
-                  worktrees={worktrees}
-                  focusedWorktreePath={focusedWorktree}
-                  worktreeArg={worktreeArg}
-                  onFocusWorktree={setFocusedWorktree}
-                  openTargets={settings.openTargets}
-                  defaultOpenTarget={settings.defaultOpenTarget}
-                  selectedRefs={selectedRefs}
-                  onSelect={selectRef}
-                  showRemoteDefault={settings.showRemoteBranches}
+                  worktreePath={worktreeArg}
+                  refs={selectedRefs}
+                  pageSize={settings.commitsPerPage > 0 ? settings.commitsPerPage : 200}
                   refreshKey={refreshKey}
+                  theme={theme}
+                  search={commitSearch}
                   onToast={show}
                   onChanged={refresh}
                 />
               </div>
-              <div
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="Resize branch panel"
-                onMouseDown={startSidebarResize}
-                className="-ml-[2px] w-[3px] shrink-0 cursor-col-resize hover:bg-accent/50 active:bg-accent/70"
-              />
-            </>
+            </div>
           )}
-          <CommitGraph
-            repoId={activeRepo.id}
-            worktreePath={worktreeArg}
-            refs={selectedRefs}
-            pageSize={settings.commitsPerPage > 0 ? settings.commitsPerPage : 200}
-            refreshKey={refreshKey}
-            confirmActions={settings.confirmActions}
-            theme={theme}
-            search={commitSearch}
-            onToast={show}
-            onChanged={refresh}
-          />
-        </div>
+        </>
       )}
       <Toast message={toast} />
     </main>

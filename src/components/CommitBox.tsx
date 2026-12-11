@@ -91,7 +91,11 @@ export function CommitBox({
           className="rounded bg-accent px-2 py-1 text-[11px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
           onClick={() => run(false)}
         >
-          {busy ? "Committing…" : stagedCount > 0 ? `Commit ${stagedCount} file${stagedCount === 1 ? "" : "s"}` : "Commit"}
+          {busy
+            ? "Committing…"
+            : stagedCount > 0
+              ? `Commit ${stagedCount} file${stagedCount === 1 ? "" : "s"}`
+              : "Commit"}
         </button>
       </div>
     </div>
