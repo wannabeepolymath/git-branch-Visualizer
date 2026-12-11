@@ -75,6 +75,11 @@ for a in "$DMG_ASSET" "$TGZ_ASSET" "$TGZ_ASSET.sig" latest.json; do
   grep -qxF "$a" <<<"$EXISTING" || fail "release $TAG has no asset named $a; refusing to add new ones"
 done
 ok "release $TAG has all 4 assets to replace"
+# The workflow's two legs race on latest.json; the patch below only swaps existing
+# darwin signatures, so a file without them would ship with Macs never updating.
+gh release download "$TAG" -R "$REPO" -p latest.json -O - | jq -e '.platforms | has("darwin-aarch64")' >/dev/null \
+  || fail "latest.json has no darwin entries (see release.md: Troubleshooting)"
+ok "latest.json has darwin entries"
 # Authenticates against Apple's notary service without submitting anything.
 xcrun notarytool history --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD" >/dev/null 2>&1 \
   || fail "Apple rejected APPLE_ID / APPLE_APP_PASSWORD / APPLE_TEAM_ID"

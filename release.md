@@ -16,12 +16,14 @@ The tag and its GitHub release must exist **before** `bun run release`. Otherwis
    V=$(jq -r .version src-tauri/tauri.conf.json)
    git tag -a "v$V" -m "Branch Visualizer v$V" && git push origin "v$V"
    ```
-3. **Make sure the GitHub release for that tag exists** and already has the `.dmg`, `Branch.Visualizer_universal.app.tar.gz`, its `.sig`, and `latest.json`. The tag push starts `.github/workflows/release.yml`, which creates the release when Actions is available. Otherwise, build and create it locally (see [Releasing a new version](#releasing-a-new-version)). If the workflow is running, wait for it to finish; if it ran after this script, it would overwrite the notarized files.
+3. **Make sure the GitHub release for that tag exists** and already has the `.dmg`, `Branch.Visualizer_universal.app.tar.gz`, its `.sig`, and `latest.json`. The tag push starts `.github/workflows/release.yml`, which builds every platform and publishes the release (about 10 minutes). Wait for it to finish; if it ran after this script, it would overwrite the notarized files. If Actions is unavailable, build and create it locally (see [Releasing a new version](#releasing-a-new-version)).
 4. **Confirm both exist:**
    ```sh
    git ls-remote --tags origin "v$V"
    gh release view "v$V" --json assets -q '.assets[].name'
+   gh release download "v$V" -p latest.json -O - | jq -c '.platforms | keys'
    ```
+   `latest.json` must list the four `darwin-*` keys as well as the `linux-*` ones. The workflow's two legs race to write it, and v1.4.0 shipped with the macOS entries missing, so Macs were never offered the update. If they're missing, see [latest.json is missing the macOS entries](#troubleshooting).
 
 `bun run release check` also checks all of this.
 
@@ -88,11 +90,22 @@ The script stops at the first failure. Every check runs before the upload, so a 
   curl -sL https://github.com/wannabeepolymath/git-branch-Visualizer/releases/latest/download/latest.json | jq .platforms
   ```
 
+- **`latest.json` is missing the macOS entries** (`check` fails with `latest.json has no darwin entries`). Add them from the release's own `.sig`, then upload:
+  ```sh
+  R=wannabeepolymath/git-branch-Visualizer; D=$(mktemp -d)
+  gh release download "v$V" -R $R -p latest.json -p Branch.Visualizer_universal.app.tar.gz.sig -D $D
+  U="https://github.com/$R/releases/download/v$V/Branch.Visualizer_universal.app.tar.gz"
+  jq --rawfile s $D/Branch.Visualizer_universal.app.tar.gz.sig --arg u "$U" \
+    '.platforms += reduce ("darwin-aarch64","darwin-x86_64","darwin-aarch64-app","darwin-x86_64-app") as $k ({}; .[$k] = {signature: $s, url: $u})' \
+    $D/latest.json > $D/fixed.json && mv $D/fixed.json $D/latest.json
+  gh release upload "v$V" -R $R --clobber $D/latest.json
+  ```
+
 ## Notes
 
 - **The version doesn't change.** People who already updated to this version keep their current build. New downloads, and updates from older versions, get the notarized one.
 - **Don't re-run the GitHub "Release" workflow for a version you've published this way.** It would overwrite these files with an un-notarized build.
-- **Pushing to `main` triggers CI.** It currently fails because the GitHub account is locked over billing, which is harmless. The Release workflow runs only on tag pushes.
+- **Pushing to `main` triggers CI.** The Release workflow runs only on tag pushes.
 
 ## Releasing a new version
 
@@ -100,7 +113,7 @@ The script stops at the first failure. Every check runs before the upload, so a 
 
 1. **Bump the version** in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` (and the `branch-visualizer` entry in `Cargo.lock`). Commit, push, then tag: `git tag -a vX.Y.Z -m "…" && git push origin vX.Y.Z`.
 2. **Create the release with every platform's assets.** Either:
-   - let `.github/workflows/release.yml` do it, once Actions is available again; or
+   - let `.github/workflows/release.yml` do it (the normal path); or
    - build locally:
      - macOS: the same `tauri build` with `--config src-tauri/tauri.release.conf.json`.
      - Linux: in an `ubuntu:22.04` `--platform linux/amd64` container with `APPIMAGE_EXTRACT_AND_RUN=1`.

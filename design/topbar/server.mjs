@@ -11,8 +11,14 @@ const store = join(dir, 'comments.json');
 const port = Number(process.env.PORT ?? 4400);
 const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
 
+const hosts = [`localhost:${port}`, `127.0.0.1:${port}`];
+
 createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
+  // Blocks DNS rebinding (foreign Host) and cross-site writes (foreign Origin).
+  if (!hosts.includes(req.headers.host)) return res.writeHead(403).end();
+  const origin = req.headers.origin;
+  if (req.method !== 'GET' && origin && !hosts.some((h) => origin === `http://${h}`)) return res.writeHead(403).end();
   try {
     if (url.pathname === '/api/comments') {
       if (req.method === 'GET') {
