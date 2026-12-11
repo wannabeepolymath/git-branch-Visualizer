@@ -22,7 +22,7 @@ import { BranchPane } from "./components/BranchPane";
 import { ChangesView, changeCount, useWorkingStatus } from "./components/ChangesView";
 import { CommitGraph } from "./components/CommitGraph";
 import { CompareView, defaultBase } from "./components/CompareView";
-import { Footer, Header, useBranchMenu, useSync } from "./components/Header";
+import { Footer, Header, IconButton, useBranchMenu, useSync } from "./components/Header";
 import { ContextMenu, Dialog } from "./components/ContextMenu";
 import { Icon, type IconName } from "./components/Icon";
 import { ReviewsView, useReviews } from "./components/ReviewsView";
@@ -387,6 +387,59 @@ export default function App() {
     );
   }
 
+  const closeSearch = () => {
+    setCommitSearch("");
+    setSearchOpen(false);
+  };
+  const reviewed = focusedBranch ? reviews.checkpoints[focusedBranch] : undefined;
+  const historyTools = (
+    <>
+      {focusedBranch && reviewed && (
+        <button
+          className={`btn tight ckbtn wide ${reviews.states[focusedBranch]?.new ? "sky" : ""}`}
+          title={`Commits on ${focusedBranch} since you last reviewed it`}
+          onClick={() => setTab("reviews")}
+        >
+          <Icon name="pinmark" size={14} />
+          {reviews.states[focusedBranch]?.new ?? 0} since review
+        </button>
+      )}
+      {searchOpen || commitSearch ? (
+        <label className="ctrl topsearch">
+          <Icon name="search" size={14} />
+          <input
+            autoFocus
+            value={commitSearch}
+            placeholder="Message or hash"
+            aria-label="Search commits"
+            onChange={(e) => setCommitSearch(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && closeSearch()}
+            // Collapse back to the icon only when there's nothing to keep showing.
+            onBlur={() => commitSearch === "" && setSearchOpen(false)}
+          />
+          {commitSearch && (
+            <button
+              className="ib sm"
+              aria-label="Clear search"
+              onMouseDown={(e) => e.preventDefault()} // keep focus in the input
+              onClick={closeSearch}
+            >
+              <Icon name="x" size={13} />
+            </button>
+          )}
+        </label>
+      ) : (
+        <IconButton icon="search" label="Search commits" onClick={() => setSearchOpen(true)} />
+      )}
+      <IconButton
+        icon="side"
+        label={showSidebar ? "Hide branches" : "Show branches"}
+        className={showSidebar ? "on" : ""}
+        onClick={branchesButton}
+      />
+    </>
+  );
+
   return (
     <main className="window shell">
       <Header
@@ -404,6 +457,7 @@ export default function App() {
         onBranchMenu={branchMenu.open}
         sync={sync}
         onCompareUpstream={compareUpstream}
+        tools={view === "main" && activeRepo && tab === "history" ? historyTools : undefined}
       />
       {activeRepo && (
         <nav aria-label="Workspace" className="nav">
@@ -551,66 +605,6 @@ export default function App() {
                 onChanged={refresh}
                 head={
                   <>
-                    <div className="bar">
-                      <button
-                        className={`ib sm ${showSidebar ? "only-medium" : ""}`}
-                        title="Show branches"
-                        onClick={branchesButton}
-                      >
-                        <Icon name="side" size={16} />
-                      </button>
-                      <h1 className="ellipsis">
-                        {selectedRefs.length ? selectedRefs.join(", ") : "Commit history"}
-                      </h1>
-                      {focusedBranch && reviews.checkpoints[focusedBranch] && (
-                        <button
-                          className={`btn tight ckbtn ${reviews.states[focusedBranch]?.new ? "sky" : ""}`}
-                          title={`Commits on ${focusedBranch} since you last reviewed it`}
-                          onClick={() => setTab("reviews")}
-                        >
-                          <Icon name="pinmark" size={14} />
-                          <span className="not-small">Reviewed ·</span>
-                          {reviews.states[focusedBranch]?.new ?? 0} since
-                        </button>
-                      )}
-                      <button
-                        className={`ib sm ${searchOpen || commitSearch ? "on" : ""}`}
-                        title="Search commits"
-                        onClick={() => setSearchOpen((o) => !o || commitSearch !== "")}
-                      >
-                        <Icon name="search" size={16} />
-                      </button>
-                    </div>
-                    {(searchOpen || commitSearch !== "") && (
-                      <div className="searchrow">
-                        <label className="ctrl">
-                          <Icon name="search" size={15} />
-                          <input
-                            autoFocus
-                            value={commitSearch}
-                            placeholder="Message or hash"
-                            aria-label="Search commits"
-                            onChange={(e) => setCommitSearch(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Escape") {
-                                setCommitSearch("");
-                                setSearchOpen(false);
-                              }
-                            }}
-                          />
-                        </label>
-                        <button
-                          className="ib sm"
-                          title="Clear search"
-                          onClick={() => {
-                            setCommitSearch("");
-                            setSearchOpen(false);
-                          }}
-                        >
-                          <Icon name="x" size={15} />
-                        </button>
-                      </div>
-                    )}
                     {dirtyCount > 0 && (
                       <button className="working" onClick={() => setTab("changes")}>
                         <i className="pip orange" />

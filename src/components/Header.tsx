@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type MouseEvent,
+  type ReactNode,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
@@ -215,7 +216,10 @@ export function Header({
   onBranchMenu,
   sync,
   onCompareUpstream,
+  tools,
 }: {
+  /** View-specific controls shown after the drag spacer (History's search). */
+  tools?: ReactNode;
   settings: Settings;
   activeRepo: RepoInfo | null;
   inSettings: boolean;
@@ -499,6 +503,7 @@ export function Header({
       )}
 
       <div data-tauri-drag-region="" className="grow self-stretch" />
+      {tools}
 
       {activeRepo && (
         <>

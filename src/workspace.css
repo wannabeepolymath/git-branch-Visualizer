@@ -155,6 +155,8 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
 .localnote>.icon { color:var(--sky) }
 .ckpt { display:inline-flex; flex:none }
 .ckbtn { gap:5px }
+.top .topsearch { width:clamp(140px,28cqw,260px); min-height:28px; padding-right:3px }
+.topsearch .ib { width:22px; height:22px }
 .ckbtn.sky { color:var(--sky) }
 .commitrow .chip.current { box-shadow:inset 0 0 0 1px currentColor; font-weight:620 }
 .commitrow .chip .pip { width:6px; height:6px }
@@ -218,7 +220,6 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
  .commitrow .chip .name { max-width:90px }
  .commitrow .hash { display:none }
  .commitrow button.grow { gap:4px }
- .commitrow .rail { width:46px }
  .working { min-height:34px; gap:7px; padding:0 8px }
  .foot { font-size:11px; height:31px; gap:6px }
  .foot .trail { max-width:42% }
@@ -229,7 +230,6 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
  .top .projects .repo:nth-child(4):not([aria-current]), .nav .route .count { display:none }
  .nav { padding:0 6px }
  .commitrow .chip .name { max-width:63px }
- .commitrow .rail { width:38px }
  .working .stat { display:none }
 }
 
@@ -317,8 +317,8 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
  .comparehead .endpoint .icon:first-child,.comparehead:has(.primary) .hint { display:none }
  .comparehead .swapbtn { padding:0 4px }
  .tabline { height:34px; gap:10px }
- .detail-open .diff { display:flex }
- .detail-open .fileside { display:none }
+ .detail-open>.splitview>.diff { display:flex }
+ .detail-open>.splitview>.fileside { display:none }
  .changeswrap .bar h1 + .chip { display:none }
  .comparehead .btn:last-child { padding:0 7px }
  .composer { padding:10px 12px; gap:5px }
