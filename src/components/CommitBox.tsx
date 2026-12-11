@@ -1,48 +1,69 @@
-import { useState } from "react";
+import { useState, type KeyboardEvent } from "react";
 import { commitChanges } from "../lib/ipc";
+import { ContextMenu } from "./ContextMenu";
+import { Icon } from "./Icon";
 
 /**
- * Commit message + Commit / Commit & Push. Mount with `key` = the target
- * (repo + worktree) so each worktree keeps its own draft, saved across restarts.
- * Errors (hooks, signing, rejected push) stay inline until the next attempt.
+ * Commit summary + description, Commit (⌘↵) and Commit and push (⇧⌘↵). Mount with
+ * `key` = the target (repo + worktree) so each worktree keeps its own draft, saved
+ * across restarts as one message ("summary\n\ndescription"). Errors (hooks,
+ * signing, rejected push) stay inline until the next attempt.
  */
 export function CommitBox({
   repoId,
   worktreePath,
   stagedCount,
+  blocked,
   onToast,
   onChanged,
 }: {
   repoId: string;
   worktreePath?: string;
   stagedCount: number;
+  /** Why committing is impossible right now (e.g. unresolved conflicts), if it is. */
+  blocked: string | null;
   onToast: (msg: string) => void;
   onChanged: () => void;
 }) {
   const key = `bv.draft.${repoId}\n${worktreePath ?? ""}`;
-  const [msg, setMsgState] = useState(() => localStorage.getItem(key) ?? "");
+  const [draft] = useState(() => {
+    const saved = localStorage.getItem(key) ?? "";
+    const cut = saved.indexOf("\n");
+    return cut < 0
+      ? { summary: saved, desc: "" }
+      : { summary: saved.slice(0, cut), desc: saved.slice(cut + 1).replace(/^\n/, "") };
+  });
+  const [summary, setSummary] = useState(draft.summary);
+  const [desc, setDesc] = useState(draft.desc);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const setMsg = (v: string) => {
-    setMsgState(v);
-    if (v) localStorage.setItem(key, v);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const message = summary.trim() + (desc.trim() ? `\n\n${desc.trim()}` : "");
+  const save = (s: string, d: string) => {
+    const m = s + (d ? `\n\n${d}` : "");
+    if (m) localStorage.setItem(key, m);
     else localStorage.removeItem(key);
   };
+  const clear = () => {
+    setSummary("");
+    setDesc("");
+    save("", "");
+  };
 
-  const ready = !busy && stagedCount > 0 && msg.trim() !== "";
+  const ready = !busy && !blocked && stagedCount > 0 && summary.trim() !== "";
   const run = (push: boolean) => {
     if (!ready) return;
     setBusy(true);
     setError(null);
-    commitChanges(repoId, msg, push, worktreePath)
+    commitChanges(repoId, message, push, worktreePath)
       .then((hash) => {
-        setMsg("");
+        clear();
         onToast(push ? `Committed ${hash} and pushed` : `Committed ${hash}`);
       })
       .catch((e: unknown) => {
         const m = String(e);
         // ponytail: the backend's wording marks "commit landed, push didn't"; keep in sync with commit_changes.
-        if (m.startsWith("Committed ")) setMsg("");
+        if (m.startsWith("Committed ")) clear();
         setError(m);
         onToast(m.split("\n")[0]);
       })
@@ -51,53 +72,91 @@ export function CommitBox({
         onChanged();
       });
   };
+  const keys = (e: KeyboardEvent) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      run(e.shiftKey);
+    }
+  };
+  const label = busy
+    ? "Committing…"
+    : blocked
+      ? blocked
+      : stagedCount === 0
+        ? "Stage files to commit"
+        : `Commit ${stagedCount} ${stagedCount === 1 ? "file" : "files"}`;
 
   return (
-    <div className="border-t border-edge bg-panel px-3 py-2">
+    <div className="composer topline">
       {error && (
-        <div
+        <p
           role="alert"
-          className="mb-1.5 max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded border border-del/30 bg-del/10 px-2 py-1.5 font-mono text-[10.5px] text-del select-text"
+          className="red max-h-24 overflow-y-auto font-mono text-[11px] break-words whitespace-pre-wrap select-text"
         >
           {error}
-        </div>
+        </p>
       )}
-      <textarea
-        value={msg}
-        rows={2}
-        aria-label="Commit message"
-        placeholder={stagedCount > 0 ? "Commit message (⌘↵ to commit)" : "Stage files to commit"}
-        onChange={(e) => setMsg(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            run(e.shiftKey);
-          }
+      <label className="row space" htmlFor="commit-summary">
+        <strong>Commit message</strong>
+        <span className={`hint ${summary.length > 72 ? "orange" : ""}`}>{summary.length}/72</span>
+      </label>
+      <input
+        id="commit-summary"
+        className="field"
+        value={summary}
+        placeholder="Summarize these changes"
+        onChange={(e) => {
+          setSummary(e.target.value);
+          save(e.target.value, desc);
         }}
-        className="block w-full resize-y rounded border border-edge bg-surface px-2 py-1 text-[12px] text-fg outline-none placeholder:text-faint focus:border-accent"
+        onKeyDown={keys}
       />
-      <div className="mt-1.5 flex items-center justify-end gap-1.5">
+      <textarea
+        className="field"
+        value={desc}
+        rows={2}
+        aria-label="Commit description"
+        placeholder="Description (optional)"
+        onChange={(e) => {
+          setDesc(e.target.value);
+          save(summary, e.target.value);
+        }}
+        onKeyDown={keys}
+      />
+      <div className="commitaction">
         <button
           disabled={!ready}
-          title="Commit, then push this branch (⇧⌘↵)"
-          className="rounded px-2 py-1 text-[11px] text-muted hover:bg-hover disabled:opacity-50"
-          onClick={() => run(true)}
-        >
-          Commit & Push
-        </button>
-        <button
-          disabled={!ready}
+          className="btn primary grow"
           title="Commit staged changes (⌘↵)"
-          className="rounded bg-accent px-2 py-1 text-[11px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
           onClick={() => run(false)}
         >
-          {busy
-            ? "Committing…"
-            : stagedCount > 0
-              ? `Commit ${stagedCount} file${stagedCount === 1 ? "" : "s"}`
-              : "Commit"}
+          <Icon name="commit" size={15} />
+          <span className="ellipsis">{label}</span>
+          <span className="keyhint">⌘ ↵</span>
+        </button>
+        <button
+          className="btn primary"
+          title="Commit options"
+          aria-label="Commit options"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setMenu({ x: r.right - 232, y: r.top - 92 });
+          }}
+        >
+          <Icon name="down" size={15} />
         </button>
       </div>
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          onClose={() => setMenu(null)}
+          items={[
+            { label: "Commit staged files", meta: "⌘ ↵", onClick: () => run(false) },
+            { label: "Commit and push", meta: "⇧ ⌘ ↵", onClick: () => run(true) },
+          ]}
+        />
+      )}
     </div>
   );
 }

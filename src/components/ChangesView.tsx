@@ -9,7 +9,8 @@ import {
   type WorkingStatus,
 } from "../lib/ipc";
 import { CommitBox } from "./CommitBox";
-import { ActBtn, DiffView, FileRow } from "./diff";
+import { DiffView, FileRow, statusColor } from "./diff";
+import { Icon } from "./Icon";
 
 /**
  * The working-tree status of one (repo, worktree). Owned by App so the tab badge,
@@ -66,11 +67,15 @@ export const changeCount = (s: WorkingStatus | null) =>
 
 const ROW_PAGE = 200;
 
+type Key = string; // "s:path" (staged) / "u:path" (unstaged)
+type Pending = { id: string; label: string; run: () => void; danger?: boolean };
+
 /**
- * The Changes tab: staged (index) and unstaged (worktree + untracked) changes,
- * with the commit box pinned below. Rows can be staged/unstaged, discarded (with
- * a confirm — destructive), and expanded to show their diff. Mounting reloads:
- * the .git watcher misses raw file edits, so opening the tab acts as a refresh.
+ * The Changes tab: unmerged, staged and unstaged files beside the selected file's
+ * diff, with the commit form pinned under the list. In the popover the list fills
+ * the pane and a file opens its diff in place (Back or Escape returns). Rows stage
+ * and unstage in place; discarding (destructive) always asks first. Mounting
+ * reloads: the .git watcher misses raw file edits, so opening the tab refreshes.
  */
 export function ChangesView({
   repoId,
@@ -80,6 +85,7 @@ export function ChangesView({
   statusError,
   reload,
   confirmActions,
+  onViewHistory,
   onToast,
   onChanged,
 }: {
@@ -92,25 +98,20 @@ export function ChangesView({
   statusError: string | null;
   reload: () => void;
   confirmActions: boolean;
+  onViewHistory: () => void;
   onToast: (msg: string) => void;
   onChanged: () => void;
 }) {
-  const [openDiff, setOpenDiff] = useState<string | null>(null); // "s:path" / "u:path"
-  const [diffText, setDiffText] = useState<string | null>(null);
+  const [picked, setPicked] = useState<Key | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [diff, setDiff] = useState<{ key: Key; text: string | null } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   // ponytail: rows rendered per section. Rendering all of a 60k-file status at once
   // froze the UI; virtualize the list if paging through "Show more" gets tedious.
   const [rowCap, setRowCap] = useState(ROW_PAGE);
-  // A codebase-affecting action is armed and awaiting tick/cross confirmation.
-  // Only one at a time; `run` carries the intent, `label` names it, `danger` reddens the tick.
-  const [pending, setPending] = useState<{
-    id: string;
-    label: string;
-    run: () => void;
-    danger?: boolean;
-  } | null>(null);
-  const openDiffRef = useRef<string | null>(null);
-  openDiffRef.current = openDiff;
+  // A codebase-affecting action armed and awaiting tick/cross confirmation. One at
+  // a time; `run` carries the intent, `label` names it, `danger` reddens the tick.
+  const [pending, setPending] = useState<Pending | null>(null);
   const target = `${repoId}\n${worktreePath ?? ""}`;
   const targetRef = useRef(target);
   targetRef.current = target;
@@ -119,48 +120,75 @@ export function ChangesView({
     reload();
   }, [reload]);
 
-  // A reload can move/remove rows. Keep the open diff and any armed confirm as
-  // long as their row still exists (background watcher events must not yank the
-  // diff the user is reading); refresh the diff text since content may have
-  // changed. Only rows that vanished get collapsed/disarmed.
+  const staged = status?.staged ?? [];
+  const unstagedAll = status?.unstaged ?? [];
+  const conflicts = unstagedAll.filter((f) => f.status === "U");
+  const unstaged = unstagedAll.filter((f) => f.status !== "U");
+  const find = (key: Key) =>
+    (key.startsWith("s:") ? staged : unstagedAll).find((f) => f.path === key.slice(2));
+  // Selection: the user's pick while it exists, else first conflict, staged, unstaged.
+  const first = conflicts[0] ?? null;
+  const selKey: Key | null =
+    picked && find(picked)
+      ? picked
+      : first
+        ? `u:${first.path}`
+        : staged[0]
+          ? `s:${staged[0].path}`
+          : unstaged[0]
+            ? `u:${unstaged[0].path}`
+            : null;
+  const sel = selKey ? find(selKey) : undefined;
+
+  // Load the selected file's diff; reload it when the status changes (the content
+  // may have), keeping the old text on screen meanwhile.
+  useEffect(() => {
+    if (!selKey || !sel) return setDiff(null);
+    let live = true;
+    setDiff((d) => (d?.key === selKey ? d : { key: selKey, text: null }));
+    diffFile(repoId, sel.path, selKey.startsWith("s:"), sel.status === "?", worktreePath)
+      .then((text) => {
+        if (live) setDiff({ key: selKey, text });
+      })
+      .catch((e: unknown) => {
+        if (live) onToast(String(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [selKey, sel?.status, status, repoId, worktreePath]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A reload can remove rows: disarm a confirm whose row is gone.
   useEffect(() => {
     if (!status) return;
-    const find = (key: string) =>
-      (key.startsWith("s:") ? status.staged : status.unstaged).find((f) => f.path === key.slice(2));
     setPending((p) => {
       if (!p) return null;
       if (p.id === "all:staged") return status.staged.length > 0 ? p : null;
       if (p.id === "all:unstaged") return status.unstaged.length > 0 ? p : null;
       return find(p.id) ? p : null;
     });
-    const key = openDiffRef.current;
-    if (!key) return;
-    const f = find(key);
-    if (!f) {
-      setOpenDiff(null);
-      setDiffText(null);
-      return;
-    }
-    diffFile(repoId, f.path, key.startsWith("s:"), f.status === "?", worktreePath)
-      .then((t) => {
-        if (openDiffRef.current === key) setDiffText(t);
-      })
-      .catch(() => {}); // stale text is fine; the next toggle refetches
-  }, [status, repoId, worktreePath]);
+  }, [status]); // eslint-disable-line react-hooks/exhaustive-deps
   // ...but a TARGET switch invalidates all of it. `run` captured repoId/worktreePath
   // at arm time, so an armed confirm that survives would fire at the old target —
   // irreversible loss somewhere the user isn't looking. Declared after the pruning
   // effect so these nulls win over the updates it queues from the stale status.
   useEffect(() => {
-    setOpenDiff(null);
-    setDiffText(null);
+    setPicked(null);
+    setDetailOpen(false);
     setPending(null);
     setActionError(null);
     setRowCap(ROW_PAGE);
   }, [repoId, worktreePath]);
 
-  const staged = status?.staged ?? [];
-  const unstaged = status?.unstaged ?? [];
+  // Escape returns the popover from a diff to the list.
+  useEffect(() => {
+    if (!detailOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDetailOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [detailOpen]);
 
   const act = (p: Promise<void>, ok: string) => {
     setActionError(null);
@@ -179,207 +207,162 @@ export function ChangesView({
   // Confirmation on → arm a tick/cross; off → run the action immediately.
   // Danger actions (discard — irreversible data loss) ALWAYS arm, regardless of
   // the setting: the toggle only relaxes reversible actions like stage/unstage.
-  const arm = (o: NonNullable<typeof pending>) =>
-    confirmActions || o.danger ? setPending(o) : o.run();
-
-  const toggleDiff = (key: string, f: FileChange, isStaged: boolean) => {
-    if (openDiff === key) {
-      setOpenDiff(null);
-      setDiffText(null);
-      return;
-    }
-    setOpenDiff(key);
-    setDiffText(null);
-    diffFile(repoId, f.path, isStaged, f.status === "?", worktreePath)
-      .then((t) => {
-        if (openDiffRef.current === key) setDiffText(t);
-      })
-      .catch((e: unknown) => onToast(String(e)));
-  };
+  const arm = (o: Pending) => (confirmActions || o.danger ? setPending(o) : o.run());
 
   // Tick/cross that replaces an action's button(s) once armed.
-  const confirmUI = (p: NonNullable<typeof pending>) => (
-    <>
-      <span className="text-[10px] text-faint">{p.label}?</span>
+  const confirmUI = (p: Pending) => (
+    <span className="row" style={{ gap: 2 }}>
+      <span className="hint">{p.label}?</span>
       <button
+        className={`ib sm ${p.danger ? "red" : "green"}`}
         title="Confirm"
-        onClick={(e) => {
-          e.stopPropagation();
+        onClick={() => {
           setPending(null);
           p.run();
         }}
-        className={`rounded px-1 text-[11px] leading-[15px] ${
-          p.danger ? "text-del hover:bg-del/10" : "text-good hover:bg-good/10"
-        }`}
       >
-        ✓
+        <Icon name="check" size={14} />
       </button>
-      <button
-        title="Cancel"
-        onClick={(e) => {
-          e.stopPropagation();
-          setPending(null);
-        }}
-        className="rounded px-1 text-[11px] leading-[15px] text-muted hover:bg-hover"
-      >
-        ✕
+      <button className="ib sm" title="Cancel" onClick={() => setPending(null)}>
+        <Icon name="x" size={14} />
       </button>
-    </>
+    </span>
   );
 
-  const renderFile = (f: FileChange, isStaged: boolean) => {
-    const key = `${isStaged ? "s" : "u"}:${f.path}`;
+  const stage = (f: FileChange, key: Key) =>
+    arm({
+      id: key,
+      label: f.status === "U" ? "Mark resolved" : "Stage",
+      run: () =>
+        act(
+          stageFiles(repoId, [f.path], worktreePath),
+          f.status === "U" ? "Marked resolved" : "Staged",
+        ),
+    });
+  const unstage = (f: FileChange, key: Key) =>
+    arm({
+      id: key,
+      label: "Unstage",
+      run: () => act(unstageFiles(repoId, [f.path], worktreePath), "Unstaged"),
+    });
+
+  const row = (f: FileChange, isStaged: boolean) => {
+    const key: Key = `${isStaged ? "s" : "u"}:${f.path}`;
     const armed = pending?.id === key;
     const conflict = f.status === "U"; // staging a conflict = git add = mark resolved
-    const actions = armed ? (
-      confirmUI(pending)
-    ) : isStaged ? (
-      <ActBtn
-        label="Unstage"
-        title="Unstage"
-        onClick={() =>
-          arm({
-            id: key,
-            label: "Unstage",
-            run: () => act(unstageFiles(repoId, [f.path], worktreePath), "Unstaged"),
-          })
+    return (
+      <FileRow
+        key={key}
+        f={f}
+        selected={key === selKey}
+        onToggleDiff={() => {
+          setPicked(key);
+          setDetailOpen(true);
+        }}
+        actionsVisible
+        actions={
+          armed ? (
+            confirmUI(pending)
+          ) : conflict ? (
+            <button
+              className="btn tight"
+              title="Mark resolved (git add)"
+              onClick={() => stage(f, key)}
+            >
+              Resolve
+            </button>
+          ) : (
+            <button
+              className="ib sm"
+              title={`${isStaged ? "Unstage" : "Stage"} ${f.path.split("/").pop()}`}
+              onClick={() => (isStaged ? unstage(f, key) : stage(f, key))}
+            >
+              <Icon name={isStaged ? "minus" : "plus"} size={14} />
+            </button>
+          )
         }
       />
-    ) : (
-      <>
-        <ActBtn
-          label={conflict ? "Resolve" : "Stage"}
-          title={conflict ? "Mark resolved (git add)" : "Stage"}
-          onClick={() =>
-            arm({
-              id: key,
-              label: conflict ? "Mark resolved" : "Stage",
-              run: () =>
-                act(
-                  stageFiles(repoId, [f.path], worktreePath),
-                  conflict ? "Marked resolved" : "Staged",
-                ),
-            })
-          }
-        />
-        <ActBtn
-          label="Discard"
-          title="Discard changes"
-          danger
-          onClick={() =>
-            arm({
-              id: key,
-              label: "Discard",
-              danger: true,
-              run: () =>
-                act(discardFiles(repoId, [f.path], f.status === "?", worktreePath), "Discarded"),
-            })
-          }
-        />
-      </>
-    );
-    return (
-      <div key={key}>
-        <FileRow
-          f={f}
-          actions={actions}
-          actionsVisible={armed}
-          onToggleDiff={() => toggleDiff(key, f, isStaged)}
-        />
-        {openDiff === key && <DiffView text={diffText} />}
-      </div>
     );
   };
 
-  const sectionHeader = (
-    id: string,
-    label: string,
-    count: number,
-    allLabel: string,
-    onAll: () => void,
-    mt: boolean,
-  ) => (
-    <div className={`mb-0.5 flex items-center gap-1.5 ${mt ? "mt-3" : ""}`}>
-      <span className="text-[10px] font-semibold tracking-wide text-faint uppercase">{label}</span>
-      <span className="text-[10px] text-faint tabular-nums">{count}</span>
-      <span className="flex-1" />
-      {pending?.id === id ? (
-        confirmUI(pending)
-      ) : (
-        <button
-          className="text-[10px] text-faint hover:text-fg"
-          onClick={() => arm({ id, label: allLabel, run: onAll })}
-        >
-          {allLabel}
-        </button>
-      )}
-    </div>
-  );
-
   const showMore = (total: number) =>
     total > rowCap && (
-      <button
-        className="py-0.5 text-[10px] text-faint hover:text-fg"
-        onClick={() => setRowCap((c) => c + ROW_PAGE)}
-      >
+      <button className="btn tight" onClick={() => setRowCap((c) => c + ROW_PAGE)}>
         Show {Math.min(ROW_PAGE, total - rowCap)} more ({total - rowCap} hidden)
       </button>
     );
 
-  const clean = status !== null && staged.length + unstaged.length === 0;
-
-  return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex h-8 shrink-0 items-center gap-2 border-b border-edge px-3 text-[11px]">
-        <span className="text-faint">On</span>
-        <span className="min-w-0 truncate font-mono text-fg" title={worktreePath}>
-          {branch ?? "detached HEAD"}
-        </span>
-        <span className="flex-1" />
-        <button
-          className="text-faint hover:text-fg"
-          title="Re-read the working tree"
-          onClick={reload}
-        >
-          Refresh
-        </button>
+  const section = (
+    id: "conflicts" | "staged" | "unstaged",
+    label: string,
+    files: FileChange[],
+    all?: { label: string; run: () => void },
+  ) => (
+    <>
+      <div className="bar slim">
+        <h3 className={`grow ${id === "conflicts" ? "red" : ""}`}>
+          {label} <span className="count">{files.length}</span>
+        </h3>
+        {all &&
+          files.length > 0 &&
+          (pending?.id === `all:${id}` ? (
+            confirmUI(pending)
+          ) : (
+            <button
+              className="btn tight"
+              onClick={() => arm({ id: `all:${id}`, label: all.label, run: all.run })}
+            >
+              {all.label}
+            </button>
+          ))}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
-        {actionError && (
-          <div
-            role="alert"
-            className="mb-2 rounded border border-del/30 bg-del/10 px-2 py-1.5 text-[11px] break-words whitespace-pre-wrap text-del"
-          >
-            {actionError}
-          </div>
-        )}
-        {statusError && (
-          <div
-            role="alert"
-            className="mb-2 rounded border border-del/30 bg-del/10 px-2 py-1.5 text-[11px] break-words whitespace-pre-wrap text-del"
-          >
-            {statusError}
-          </div>
-        )}
-        {status === null ? (
-          !statusError && (
-            <div className="py-6 text-center text-[12px] text-faint">Reading working tree…</div>
-          )
-        ) : clean ? (
-          <div className="py-10 text-center">
-            <div className="text-[12px] text-muted">Working tree clean</div>
-            <div className="mt-0.5 text-[11px] text-faint">Nothing to stage or commit</div>
+      <div className="padlist">
+        {files.length === 0 ? (
+          <div className="meta nofiles">
+            {id === "staged" ? "No staged files" : "No unstaged files"}
           </div>
         ) : (
-          <>
-            {staged.length > 0 && (
+          files.slice(0, rowCap).map((f) => row(f, id === "staged"))
+        )}
+        {showMore(files.length)}
+      </div>
+    </>
+  );
+
+  const hunks = diff?.text ? (diff.text.match(/^@@/gm)?.length ?? 0) : 0;
+  const selStaged = selKey?.startsWith("s:") ?? false;
+
+  return (
+    <div className={`stack grow changeswrap ${detailOpen ? "detail-open" : ""}`}>
+      <div className="bar rule">
+        <h1>Changes</h1>
+        <span className="chip muted" title={worktreePath}>
+          <Icon name="branch" size={12} />
+          <span className="name">{branch ?? "detached HEAD"}</span>
+        </span>
+        <div className="grow" />
+        <button className="ib sm" title="Re-read the working tree" onClick={reload}>
+          <Icon name="fetch" size={15} />
+        </button>
+      </div>
+      {(actionError || statusError) && (
+        <div className="opbanner" role="alert">
+          <p className="red break-words whitespace-pre-wrap select-text">
+            {actionError ?? statusError}
+          </p>
+        </div>
+      )}
+      <div className="splitview grow">
+        <aside className="side fileside editlist">
+          <div className="scroll">
+            {status === null ? (
+              !statusError && <div className="blank">Reading working tree…</div>
+            ) : (
               <>
-                {sectionHeader(
-                  "all:staged",
-                  "Staged",
-                  staged.length,
-                  "Unstage all",
-                  () =>
+                {conflicts.length > 0 && section("conflicts", "Unmerged", conflicts)}
+                {section("staged", "Staged", staged, {
+                  label: "Unstage all",
+                  run: () =>
                     act(
                       unstageFiles(
                         repoId,
@@ -388,40 +371,102 @@ export function ChangesView({
                       ),
                       "Unstaged all",
                     ),
-                  false,
-                )}
-                {staged.slice(0, rowCap).map((f) => renderFile(f, true))}
-                {showMore(staged.length)}
-              </>
-            )}
-            {unstaged.length > 0 && (
-              <>
-                {sectionHeader(
-                  "all:unstaged",
-                  "Unstaged",
-                  unstaged.length,
-                  "Stage all",
+                })}
+                {section("unstaged", "Unstaged", unstaged, {
+                  label: "Stage all",
                   // Stage current changes from the root; cached paths may have disappeared.
-                  () => act(stageFiles(repoId, ["."], worktreePath), "Staged all"),
-                  staged.length > 0,
-                )}
-                {unstaged.slice(0, rowCap).map((f) => renderFile(f, false))}
-                {showMore(unstaged.length)}
+                  run: () => act(stageFiles(repoId, ["."], worktreePath), "Staged all"),
+                })}
               </>
             )}
-          </>
+          </div>
+          <CommitBox
+            key={target}
+            repoId={repoId}
+            worktreePath={worktreePath}
+            stagedCount={staged.length}
+            blocked={conflicts.length > 0 ? "Resolve conflicts to commit" : null}
+            onToast={onToast}
+            onChanged={onChanged}
+          />
+        </aside>
+        {!sel || !selKey ? (
+          <section className="stack grow diff">
+            <div className="blank grow">
+              <Icon name="check" size={26} />
+              <h2>{status === null ? "No changes loaded" : "Working tree clean"}</h2>
+              <p>Nothing to stage or commit.</p>
+              <button className="btn bordered" onClick={onViewHistory}>
+                View history
+              </button>
+            </div>
+          </section>
+        ) : (
+          <section className="stack grow diff" data-sub="diff">
+            <div className="bar filebar">
+              <button
+                className="ib sm only-small"
+                title="Show files"
+                onClick={() => setDetailOpen(false)}
+              >
+                <Icon name="back" size={15} />
+              </button>
+              <span className={`fstatus ${statusColor(sel.status)}`}>{sel.status.charAt(0)}</span>
+              <strong className="ellipsis grow" title={sel.path}>
+                {sel.path}
+              </strong>
+              {sel.status === "U" ? (
+                <button className="btn bordered" onClick={() => stage(sel, selKey)}>
+                  Mark resolved
+                </button>
+              ) : (
+                <button
+                  className="btn bordered"
+                  onClick={() => (selStaged ? unstage(sel, selKey) : stage(sel, selKey))}
+                >
+                  {selStaged ? "Unstage" : "Stage"}
+                </button>
+              )}
+            </div>
+            <div className="scroll diffscroll">
+              <DiffView text={diff?.key === selKey ? diff.text : null} />
+            </div>
+            <div className="bar slim topline">
+              {sel.status === "U" ? (
+                <span className="meta red">
+                  Unmerged · fix the conflict markers, then mark resolved
+                </span>
+              ) : (
+                <span className="meta">
+                  {selStaged ? "Staged" : "Unstaged"} · {hunks} {hunks === 1 ? "hunk" : "hunks"}
+                </span>
+              )}
+              <div className="grow" />
+              {pending?.id === `discard:${selKey}`
+                ? confirmUI(pending)
+                : !selStaged && (
+                    <button
+                      className="btn tight"
+                      onClick={() =>
+                        arm({
+                          id: `discard:${selKey}`,
+                          label: "Discard",
+                          danger: true,
+                          run: () =>
+                            act(
+                              discardFiles(repoId, [sel.path], sel.status === "?", worktreePath),
+                              "Discarded",
+                            ),
+                        })
+                      }
+                    >
+                      Discard changes…
+                    </button>
+                  )}
+            </div>
+          </section>
         )}
       </div>
-      {!clean && status !== null && (
-        <CommitBox
-          key={target}
-          repoId={repoId}
-          worktreePath={worktreePath}
-          stagedCount={staged.length}
-          onToast={onToast}
-          onChanged={onChanged}
-        />
-      )}
     </div>
   );
 }

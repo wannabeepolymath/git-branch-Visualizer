@@ -509,6 +509,7 @@ export default function App() {
               statusError={workStatusError}
               reload={reloadStatus}
               confirmActions={settings.confirmActions}
+              onViewHistory={() => setTab("history")}
               onToast={show}
               onChanged={refresh}
             />
