@@ -397,7 +397,7 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
 .switch i { display:block; width:13px; height:13px; background:var(--ink); border-radius:50%; transition:transform .15s }
 .window .switch[aria-checked=true] { background:var(--green) }
 .switch[aria-checked=true] i { background:var(--bg); transform:translateX(13px) }
-.themes { display:grid; grid-template-columns:repeat(6,1fr); gap:9px }
+.themes { display:grid; grid-template-columns:repeat(7,1fr); gap:9px }
 .theme { font-size:12px; flex-direction:column; padding-bottom:7px }
 .swatch { display:flex; width:100%; gap:7px; align-items:center; justify-content:center; height:54px; border:1px solid var(--line); border-radius:7px }
 .swatch i { display:block; height:4px; border-radius:2px; width:28px; background:currentColor; opacity:.52 }
@@ -439,7 +439,7 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
  .reviewDetail h1 { margin:10px 0 }
  .checksummary,.since { margin-top:14px }
  .reviewActions { min-height:48px }
- .themes { grid-template-columns:repeat(3,1fr) }
+ .themes { grid-template-columns:repeat(4,1fr) }
  .settings { padding:0 14px 18px }
 }
 

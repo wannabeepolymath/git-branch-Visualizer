@@ -506,17 +506,11 @@ export default function App() {
           onToast={show}
         />
       ) : !activeRepo ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3">
-          <div className="text-center">
-            <div className="text-[13px] font-medium text-muted">No repository yet</div>
-            <div className="mt-0.5 text-[11px] text-faint">
-              Add a local git repository to get started
-            </div>
-          </div>
-          <button
-            className="rounded bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg hover:opacity-90"
-            onClick={() => void addRepository()}
-          >
+        <div className="blank grow">
+          <Icon name="branch" size={26} />
+          <h2>Add your first repository</h2>
+          <p>Select a local Git working folder to explore its branches and commits.</p>
+          <button className="btn primary" onClick={() => void addRepository()}>
             Add repository
           </button>
         </div>

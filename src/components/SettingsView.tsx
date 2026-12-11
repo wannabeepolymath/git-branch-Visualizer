@@ -16,6 +16,8 @@ import {
   type WindowMode,
 } from "../lib/ipc";
 import { PromptPopover } from "./ContextMenu";
+import { IconButton, Monogram, tildePath } from "./Header";
+import { Icon } from "./Icon";
 
 const MODIFIER_KEYS = new Set(["Control", "Alt", "Shift", "Meta"]);
 
@@ -25,13 +27,41 @@ const THEME_META: Record<
   ThemeName,
   { label: string; blurb: string; swatch: [string, string, string, string] }
 > = {
-  ink: { label: "Ink", blurb: "Blue-black, cool", swatch: ["#0b0d12", "#7aa2ff", "#5ee0b5", "#c792ea"] },
-  dusk: { label: "Dusk", blurb: "Plum, lavender", swatch: ["#121019", "#f0a6d8", "#a9b4ff", "#8fe0b9"] },
-  forest: { label: "Forest", blurb: "Green-black, moss", swatch: ["#0d1210", "#7fdca4", "#e6c07b", "#8cc8e8"] },
-  ember: { label: "Ember", blurb: "Charcoal, copper", swatch: ["#13100e", "#f0a35e", "#e8c37a", "#a8c98a"] },
-  contrast: { label: "Contrast", blurb: "True black, vivid", swatch: ["#000000", "#5cb8ff", "#ffc247", "#4ff0a0"] },
-  linen: { label: "Linen", blurb: "Warm light", swatch: ["#fbfaf7", "#2a5fa8", "#1f7a52", "#9a5b12"] },
-  frost: { label: "Frost", blurb: "Cool light", swatch: ["#f7f9fc", "#1f5fbf", "#a23f86", "#0f7b5f"] },
+  ink: {
+    label: "Ink",
+    blurb: "Blue-black, cool",
+    swatch: ["#0b0d12", "#7aa2ff", "#5ee0b5", "#c792ea"],
+  },
+  dusk: {
+    label: "Dusk",
+    blurb: "Plum, lavender",
+    swatch: ["#121019", "#f0a6d8", "#a9b4ff", "#8fe0b9"],
+  },
+  forest: {
+    label: "Forest",
+    blurb: "Green-black, moss",
+    swatch: ["#0d1210", "#7fdca4", "#e6c07b", "#8cc8e8"],
+  },
+  ember: {
+    label: "Ember",
+    blurb: "Charcoal, copper",
+    swatch: ["#13100e", "#f0a35e", "#e8c37a", "#a8c98a"],
+  },
+  contrast: {
+    label: "Contrast",
+    blurb: "True black, vivid",
+    swatch: ["#000000", "#5cb8ff", "#ffc247", "#4ff0a0"],
+  },
+  linen: {
+    label: "Linen",
+    blurb: "Warm light",
+    swatch: ["#fbfaf7", "#2a5fa8", "#1f7a52", "#9a5b12"],
+  },
+  frost: {
+    label: "Frost",
+    blurb: "Cool light",
+    swatch: ["#f7f9fc", "#1f5fbf", "#a23f86", "#0f7b5f"],
+  },
 };
 
 /** Tauri global-shortcut plugin format: modifiers joined by "+", then the key. */
@@ -58,7 +88,12 @@ function formatShortcut(e: KeyboardEvent): string | null {
 const IS_MAC = navigator.platform.startsWith("Mac");
 const MAC_MOD_SYMBOLS: Record<string, string> = { Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Super: "⌘" };
 function displayShortcut(s: string): string {
-  return IS_MAC ? s.split("+").map((p) => MAC_MOD_SYMBOLS[p] ?? p).join("") : s;
+  return IS_MAC
+    ? s
+        .split("+")
+        .map((p) => MAC_MOD_SYMBOLS[p] ?? p)
+        .join("")
+    : s;
 }
 
 // Linux only: one window with different flags, not two interaction models.
@@ -66,17 +101,6 @@ const WINDOW_MODES: { mode: WindowMode; label: string }[] = [
   { mode: "window", label: "Regular window" },
   { mode: "popover", label: "Tray popover" },
 ];
-
-const SECTION_IDS = [
-  "repos",
-  "general",
-  "worktrees",
-  "appearance",
-  "graph",
-  "updates",
-  "commands",
-] as const;
-type SectionId = (typeof SECTION_IDS)[number];
 
 // Read-only reference of the git command each button runs, grouped by area.
 // Mirrors the ops in src-tauri/src/git.rs — keep in sync when a command's flags
@@ -107,7 +131,10 @@ const COMMAND_GROUPS: { group: string; items: { action: string; cmd: string }[] 
       { action: "Pull", cmd: "git pull --ff-only" },
       { action: "Publish branch", cmd: "git push --set-upstream origin <branch>" },
       { action: "Push", cmd: "git push <remote> <branch>:<upstream branch>" },
-      { action: "Force push", cmd: "git push --force-with-lease <remote> <branch>:<upstream branch>" },
+      {
+        action: "Force push",
+        cmd: "git push --force-with-lease <remote> <branch>:<upstream branch>",
+      },
     ],
   },
   {
@@ -115,113 +142,36 @@ const COMMAND_GROUPS: { group: string; items: { action: string; cmd: string }[] 
     items: [{ action: "Open (↗)", cmd: "your selected Worktrees command" }],
   },
 ];
-const COMMAND_COUNT = COMMAND_GROUPS.reduce((n, g) => n + g.items.length, 0);
-
-const OPEN_STORAGE_KEY = "bv.settingsOpen";
-
-/** Read the persisted open-set. First run (nothing stored) → only Repositories. */
-function loadOpenSections(): Set<SectionId> {
-  const raw = localStorage.getItem(OPEN_STORAGE_KEY);
-  if (raw === null) return new Set<SectionId>(["repos"]);
-  return new Set(
-    raw.split(",").filter((id): id is SectionId => (SECTION_IDS as readonly string[]).includes(id)),
-  );
-}
-
-function ChevronIcon({ open }: { open: boolean }) {
-  return (
-    <svg
-      width="10"
-      height="10"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="3"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={`shrink-0 text-faint transition-transform ${open ? "rotate-90" : ""}`}
-    >
-      <path d="m9 18 6-6-6-6" />
-    </svg>
-  );
-}
-
-/** One grouped-settings card: clickable header + collapsible body, matching the
- *  app's panel elevation (see ContextMenu). */
-function Section({
+/** One labelled on/off row. */
+function Toggle({
   title,
-  badge,
-  open,
-  onToggle,
-  children,
+  info,
+  checked,
+  onChange,
 }: {
   title: string;
-  badge?: number;
-  open: boolean;
-  onToggle: () => void;
-  children: ReactNode;
+  info?: ReactNode;
+  checked: boolean;
+  onChange: (on: boolean) => void;
 }) {
   return (
-    <div className="shrink-0 overflow-hidden rounded-lg border border-edge bg-panel">
+    <div className="setrow">
+      <span className="stack grow">
+        <b>{title}</b>
+        {info && <span className="meta">{info}</span>}
+      </span>
       <button
-        type="button"
-        aria-expanded={open}
-        onClick={onToggle}
-        className="flex w-full items-center gap-2 px-3 py-2.5 text-left outline-none hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent focus-visible:ring-inset"
+        role="switch"
+        aria-checked={checked}
+        aria-label={title}
+        className="switch"
+        onClick={() => onChange(!checked)}
       >
-        <ChevronIcon open={open} />
-        <span className="flex-1 text-[12px] font-semibold text-fg">{title}</span>
-        {badge !== undefined && (
-          <span className="rounded-full bg-panel2 px-1.5 py-0.5 text-[10px] leading-none text-faint">
-            {badge}
-          </span>
-        )}
+        <i />
       </button>
-      {open && <div className="border-t border-edge py-2">{children}</div>}
     </div>
   );
 }
-
-/** Uppercase micro-heading used inside sections to label sub-groups. */
-function GroupLabel({ children }: { children: string }) {
-  return (
-    <div className="px-3 pb-1 text-[10px] font-semibold tracking-wider text-faint uppercase">
-      {children}
-    </div>
-  );
-}
-
-function XIcon() {
-  return (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M18 6 6 18M6 6l12 12" />
-    </svg>
-  );
-}
-
-function CheckIcon() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M20 6 9 17l-5-5" />
-    </svg>
-  );
-}
-
-function PlusIcon() {
-  return (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 5v14M5 12h14" />
-    </svg>
-  );
-}
-
-/** Shared style for the small "Add …" outline buttons. */
-const ADD_BTN =
-  "flex items-center gap-1 rounded-md border border-edge bg-panel2 px-2.5 py-1 text-[11px] text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-1 focus-visible:ring-accent";
-
-/** Same shape as ADD_BTN, tinted for the one affirmative action in a row. */
-const PRIMARY_BTN =
-  "flex items-center gap-1 rounded-md border border-accent bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent outline-none hover:opacity-80 focus-visible:ring-1 focus-visible:ring-accent";
 
 type UpdateStatus =
   | { kind: "idle" }
@@ -337,71 +287,58 @@ function UpdatesBody({ canSelfUpdate, autoCheck }: { canSelfUpdate: boolean; aut
   };
 
   return (
-    <div className="px-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[12px] text-fg">
-          Version <span className="font-mono text-muted">{version}</span>
+    <div id="updates">
+      <div className="setrow">
+        <span className="stack grow">
+          <b>
+            Version <span className="mono meta">{version}</span>
+          </b>
+          {!canSelfUpdate && (
+            // deb/rpm installs can't self-update: the bundler only emits updater
+            // artifacts for AppImage on Linux, so latest.json's single linux entry
+            // would hand a deb-installed binary AppImage bytes and fail in
+            // install_deb. Saying so beats a button that always errors.
+            <span className="meta">
+              Installed from a system package — update through your package manager, or download the
+              latest release.
+            </span>
+          )}
+          {status.kind === "none" && <span className="meta">You’re on the latest version.</span>}
+          {status.kind === "downloading" && (
+            <span className="meta">Downloading…{status.pct !== null && ` ${status.pct}%`}</span>
+          )}
+          {status.kind === "ready" && <span className="meta">Installed — restart to finish.</span>}
+          {status.kind === "error" && <span className="red break-words">{status.msg}</span>}
         </span>
-        {canSelfUpdate && (
-          <button className={ADD_BTN} disabled={busy} onClick={() => void runCheck()}>
-            {status.kind === "checking" ? "Checking…" : "Check for updates"}
+        {status.kind === "ready" ? (
+          <button className="btn primary" onClick={() => void relaunch()}>
+            Restart now
           </button>
+        ) : (
+          canSelfUpdate && (
+            <button className="btn bordered" disabled={busy} onClick={() => void runCheck()}>
+              {status.kind === "checking" ? "Checking…" : "Check for updates"}
+            </button>
+          )
         )}
       </div>
-
-      {/*
-        deb/rpm installs can't self-update: the bundler only emits updater artifacts
-        for AppImage on Linux, so latest.json's single linux entry would hand a
-        deb-installed binary AppImage bytes and fail in install_deb. Saying so beats
-        a button that always errors.
-      */}
-      {!canSelfUpdate && (
-        <p className="mt-2 text-[11px] text-faint">
-          Installed from a system package — update through your package manager, or
-          download the latest release.
-        </p>
-      )}
-
-      {status.kind === "none" && (
-        <p className="mt-2 text-[11px] text-faint">You’re on the latest version.</p>
-      )}
-
       {status.kind === "available" && (
-        <div className="mt-2 flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[11px] text-fg">Version {status.update.version} is available</div>
+        <div className="setrow">
+          <span className="stack grow">
+            <b>Version {status.update.version} is available</b>
             {status.update.body && (
-              <div className="mt-0.5 max-h-24 overflow-y-auto text-[10px] leading-relaxed whitespace-pre-wrap text-faint">
+              <span
+                className="meta"
+                style={{ maxHeight: 96, overflowY: "auto", whiteSpace: "pre-wrap" }}
+              >
                 {status.update.body}
-              </div>
+              </span>
             )}
-          </div>
-          <button
-            className={`shrink-0 ${PRIMARY_BTN}`}
-            onClick={() => void install(status.update)}
-          >
+          </span>
+          <button className="btn primary" onClick={() => void install(status.update)}>
             Download &amp; install
           </button>
         </div>
-      )}
-
-      {status.kind === "downloading" && (
-        <p className="mt-2 text-[11px] text-muted">
-          Downloading…{status.pct !== null && ` ${status.pct}%`}
-        </p>
-      )}
-
-      {status.kind === "ready" && (
-        <div className="mt-2 flex items-center justify-between gap-2">
-          <span className="text-[11px] text-fg">Installed — restart to finish.</span>
-          <button className={`shrink-0 ${PRIMARY_BTN}`} onClick={() => void relaunch()}>
-            Restart now
-          </button>
-        </div>
-      )}
-
-      {status.kind === "error" && (
-        <p className="mt-2 text-[11px] break-words text-del">{status.msg}</p>
       )}
     </div>
   );
@@ -427,21 +364,12 @@ export function SettingsView({
     null,
   );
   const [recording, setRecording] = useState(false);
-  const [openSections, setOpenSections] = useState<Set<SectionId>>(loadOpenSections);
-  const toggleSection = (id: SectionId) =>
-    setOpenSections((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      localStorage.setItem(OPEN_STORAGE_KEY, [...next].join(","));
-      return next;
-    });
-  // The tray item points at a section a fresh install has collapsed (loadOpenSections
-  // opens only Repositories), so reveal it — UpdatesBody runs the check once mounted.
+  // The tray's "Check for updates" item: bring the Updates rows into view
+  // (UpdatesBody runs the check once mounted).
   useEffect(() => {
     if (checkUpdates > openHandled) {
       openHandled = checkUpdates;
-      setOpenSections((prev) => new Set(prev).add("updates"));
+      document.getElementById("updates")?.scrollIntoView({ block: "center" });
     }
   }, [checkUpdates]);
   const [cppText, setCppText] = useState(String(settings.commitsPerPage));
@@ -461,9 +389,7 @@ export function SettingsView({
     const done = writeQueue.current
       .catch(() => {}) // a failed write must not wedge the queue
       .then(getSettings)
-      .then((cur) =>
-        updateSettings({ ...cur, ...(typeof next === "function" ? next(cur) : next) }),
-      )
+      .then((cur) => updateSettings({ ...cur, ...(typeof next === "function" ? next(cur) : next) }))
       .then(onSettingsChange)
       .catch((e: unknown) => onToast(String(e)));
     writeQueue.current = done;
@@ -500,7 +426,9 @@ export function SettingsView({
 
   const commitCommitsPerPage = () => {
     const parsed = Math.round(Number(cppText));
-    const n = Number.isFinite(parsed) ? Math.min(1000, Math.max(50, parsed)) : settings.commitsPerPage;
+    const n = Number.isFinite(parsed)
+      ? Math.min(1000, Math.max(50, parsed))
+      : settings.commitsPerPage;
     setCppText(String(n));
     if (n !== settings.commitsPerPage) void patch({ commitsPerPage: n });
   };
@@ -521,239 +449,141 @@ export function SettingsView({
     void patch({ shortcut: combo });
   };
 
+  const theme = normalizeTheme(settings.theme);
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
-        <Section
-          title="Repositories"
-          badge={settings.repos.length}
-          open={openSections.has("repos")}
-          onToggle={() => toggleSection("repos")}
-        >
-          {settings.repos.length === 0 && (
-            <div className="px-3 py-1 text-[11px] text-faint">No repositories yet</div>
-          )}
-          {settings.repos.map((r) => {
-            const active = r.id === settings.activeRepoId;
-            return (
-              <div key={r.id} className="group flex items-center gap-2 px-3 py-1.5 hover:bg-hover">
-                <span
-                  aria-hidden
-                  className={`size-1.5 shrink-0 rounded-full ${active ? "bg-accent" : "bg-transparent"}`}
-                />
-                <div className="min-w-0 flex-1">
-                  <div
-                    className={`truncate text-[12px] ${active ? "font-medium text-accent" : "text-fg"}`}
-                  >
-                    {r.name}
-                  </div>
-                  <div className="truncate text-[10px] text-faint">{r.path}</div>
-                </div>
+    <div className="stack grow">
+      <div className="bar rule">
+        <h1>Settings</h1>
+      </div>
+      <div className="scroll">
+        <div className="settings">
+          <h2>Appearance</h2>
+          <div className="themes">
+            {THEME_NAMES.map((t) => {
+              const m = THEME_META[t];
+              return (
                 <button
-                  aria-label={`Remove ${r.name}`}
-                  className="flex size-6 shrink-0 items-center justify-center rounded-md text-faint opacity-0 outline-none group-hover:opacity-100 hover:bg-panel2 hover:text-del focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-accent"
-                  onClick={(e) => setRemoveTarget({ x: e.clientX, y: e.clientY, repo: r })}
+                  key={t}
+                  className={`theme ${theme === t ? "chosen" : ""}`}
+                  aria-pressed={theme === t}
+                  title={m.blurb}
+                  onClick={() => void patch({ theme: t })}
                 >
-                  <XIcon />
+                  <span className="swatch" style={{ background: m.swatch[0], color: m.swatch[1] }}>
+                    <Icon name="graph" size={20} />
+                    <span>
+                      <i />
+                      <i />
+                    </span>
+                  </span>
+                  {m.label}
                 </button>
-              </div>
-            );
-          })}
-          <div className="px-3 pt-1.5">
-            <button className={ADD_BTN} onClick={onAddRepo}>
-              <PlusIcon /> Add repository
+              );
+            })}
+          </div>
+
+          <h2>Repositories</h2>
+          {settings.repos.length === 0 && <p className="meta">No repositories yet</p>}
+          {settings.repos.map((r) => (
+            <div key={r.id} className="setrow">
+              <Monogram repo={r} />
+              <span className="stack grow" style={{ minWidth: 0 }}>
+                <b className="ellipsis">{r.name}</b>
+                <span className="meta ellipsis">{tildePath(r.path)}</span>
+              </span>
+              {r.id === settings.activeRepoId && <span className="chip green">Open</span>}
+              <IconButton
+                icon="x"
+                label={`Remove ${r.name}`}
+                onClick={(e) => setRemoveTarget({ x: e.clientX, y: e.clientY, repo: r })}
+              />
+            </div>
+          ))}
+          <div className="setrow">
+            <button className="btn bordered" onClick={onAddRepo}>
+              <Icon name="plus" size={14} />
+              Add repository
             </button>
           </div>
-        </Section>
 
-        <Section
-          title="General"
-          open={openSections.has("general")}
-          onToggle={() => toggleSection("general")}
-        >
-          <div className="px-3 pb-1">
-            <label className="mb-1 block text-[11px] text-muted" htmlFor="shortcut-recorder">
-              Global shortcut
-            </label>
+          <h2>General</h2>
+          <div className="setrow">
+            <span className="stack grow">
+              <b>Global shortcut</b>
+              <span className="meta">
+                {platform.shortcutSupported
+                  ? "Shows or hides the window from anywhere."
+                  : "Global shortcuts require an X11 session."}
+              </span>
+            </span>
             <button
               id="shortcut-recorder"
               type="button"
+              className={`btn bordered ${recording ? "sky" : ""}`}
               aria-label="Global shortcut recorder. Focus and press a key combination to set it."
               disabled={!platform.shortcutSupported}
               onClick={(e) => e.currentTarget.focus()} // macOS WebKit doesn't focus buttons on click
               onFocus={() => setRecording(true)}
               onBlur={() => setRecording(false)}
               onKeyDown={onShortcutKeyDown}
-              className={`w-full rounded-md border bg-surface px-2 py-1.5 text-left text-[12px] outline-none disabled:text-faint disabled:hover:border-edge ${
-                recording ? "border-accent text-accent" : "border-edge text-fg hover:border-muted"
-              }`}
             >
-              {recording ? "Press a key combination… (Esc to cancel)" : displayShortcut(settings.shortcut)}
+              {recording ? "Press keys… (Esc cancels)" : displayShortcut(settings.shortcut)}
             </button>
-            {!platform.shortcutSupported && (
-              <p className="mt-1 text-[10px] text-faint">
-                Global shortcuts require an X11 session.
-              </p>
-            )}
           </div>
           {/* Linux only: macOS already has a working tray popover, so a mode
               switch there would be UI nobody asked for. */}
           {platform.platform === "linux" && (
-            <fieldset className="pb-1">
-              <legend className="mb-1 px-3 text-[11px] text-muted">Window mode</legend>
-              {WINDOW_MODES.map(({ mode, label }) => (
-                <label
-                  key={mode}
-                  className="flex items-center gap-2.5 px-3 py-2 text-[12px] text-fg hover:bg-hover"
-                >
-                  <input
-                    type="radio"
-                    name="window-mode"
-                    className="size-3.5 shrink-0 accent-accent"
-                    checked={settings.windowMode === mode}
-                    onChange={() => void patch({ windowMode: mode })}
-                  />
-                  {label}
-                </label>
-              ))}
-              {/* Under Wayland popover mode only strips the titlebar: blur-dismiss is
-                  X11-gated in Rust, and always-on-top/skip-taskbar aren't in the
-                  protocol and fail silently. Warned rather than hidden — hiding the
-                  radios would strand anyone already in popover mode. */}
-              <p className="px-3 pt-0.5 text-[10px] leading-relaxed text-faint">
-                Tray popover needs a system tray — GNOME requires the AppIndicator extension.
-                {!platform.shortcutSupported &&
-                  " Hiding on blur and staying on top need an X11 session."}
-              </p>
-            </fieldset>
-          )}
-          <label className="flex items-center gap-2.5 px-3 py-2 text-[12px] text-fg hover:bg-hover">
-            <input
-              type="checkbox"
-              className="size-3.5 shrink-0 accent-accent"
-              checked={settings.launchAtLogin}
-              onChange={(e) => void patch({ launchAtLogin: e.target.checked })}
-            />
-            Launch at login
-          </label>
-          <label className="flex items-center gap-2.5 px-3 py-2 text-[12px] text-fg hover:bg-hover">
-            <input
-              type="checkbox"
-              className="size-3.5 shrink-0 accent-accent"
-              checked={settings.confirmActions}
-              onChange={(e) => void patch({ confirmActions: e.target.checked })}
-            />
-            Confirm before staging and other file actions (destructive ones always ask)
-          </label>
-        </Section>
-
-        <Section
-          title="Worktrees"
-          badge={settings.openTargets.length}
-          open={openSections.has("worktrees")}
-          onToggle={() => toggleSection("worktrees")}
-        >
-          <div className="px-3">
-            <p className="mb-2 text-[10px] leading-relaxed text-faint">
-              Commands to open a worktree. <span className="text-muted">{"{path}"}</span> is replaced
-              with the worktree folder; the selected default is used by the ↗ button.
-            </p>
-            <div className="flex flex-col gap-1.5">
-              {targets.map((t, i) => (
-                <div key={t.id} className="flex items-center gap-1.5">
-                  <input
-                    type="radio"
-                    name="default-open-target"
-                    className="size-3.5 shrink-0 accent-accent"
-                    checked={settings.defaultOpenTarget === t.id}
-                    onChange={() => void patch({ defaultOpenTarget: t.id })}
-                    title="Use as the default (↗) target"
-                  />
-                  <input
-                    value={t.name}
-                    placeholder="Name"
-                    aria-label="Target name"
-                    onChange={(e) => editTarget(i, { name: e.target.value })}
-                    onBlur={commitTargets}
-                    className="w-20 shrink-0 rounded-md border border-edge bg-surface px-1.5 py-1 text-[12px] outline-none focus:border-accent"
-                  />
-                  <input
-                    value={t.command}
-                    placeholder="code {path}"
-                    aria-label="Target command"
-                    onChange={(e) => editTarget(i, { command: e.target.value })}
-                    onBlur={commitTargets}
-                    className="min-w-0 flex-1 rounded-md border border-edge bg-surface px-1.5 py-1 font-mono text-[11px] outline-none focus:border-accent"
-                  />
+            <div className="setrow">
+              <span className="stack grow">
+                <b>Window mode</b>
+                {/* Under Wayland popover mode only strips the titlebar: blur-dismiss is
+                    X11-gated in Rust, and always-on-top/skip-taskbar aren't in the
+                    protocol and fail silently. Warned rather than hidden — hiding the
+                    choice would strand anyone already in popover mode. */}
+                <span className="meta">
+                  Tray popover needs a system tray — GNOME requires the AppIndicator extension.
+                  {!platform.shortcutSupported &&
+                    " Hiding on blur and staying on top need an X11 session."}
+                </span>
+              </span>
+              <div className="seg" role="radiogroup" aria-label="Window mode">
+                {WINDOW_MODES.map(({ mode, label }) => (
                   <button
-                    aria-label={`Remove ${t.name}`}
-                    className="flex size-6 shrink-0 items-center justify-center rounded-md text-faint outline-none hover:bg-panel2 hover:text-del focus-visible:ring-1 focus-visible:ring-accent"
-                    onClick={() => removeOpenTarget(t.id)}
+                    key={mode}
+                    role="radio"
+                    aria-checked={settings.windowMode === mode}
+                    className={settings.windowMode === mode ? "on" : ""}
+                    onClick={() => void patch({ windowMode: mode })}
                   >
-                    <XIcon />
+                    {label}
                   </button>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-            <button className={`mt-2 ${ADD_BTN}`} onClick={addTarget}>
-              <PlusIcon /> Add target
-            </button>
-          </div>
-        </Section>
+          )}
+          <Toggle
+            title="Launch at login"
+            checked={settings.launchAtLogin}
+            onChange={(on) => void patch({ launchAtLogin: on })}
+          />
+          <Toggle
+            title="Confirm file actions"
+            info="Ask before staging and other file actions. Destructive ones always ask."
+            checked={settings.confirmActions}
+            onChange={(on) => void patch({ confirmActions: on })}
+          />
 
-        <Section
-          title="Appearance"
-          open={openSections.has("appearance")}
-          onToggle={() => toggleSection("appearance")}
-        >
-          <div className="grid grid-cols-3 gap-2 px-3">
-            {THEME_NAMES.map((t) => {
-              const m = THEME_META[t];
-              const active = normalizeTheme(settings.theme) === t;
-              return (
-                <button
-                  key={t}
-                  aria-pressed={active}
-                  onClick={() => void patch({ theme: t })}
-                  className={`overflow-hidden rounded-md border text-left outline-none focus-visible:ring-1 focus-visible:ring-accent ${
-                    active
-                      ? "border-accent bg-accent-soft ring-1 ring-accent"
-                      : "border-edge hover:border-muted"
-                  }`}
-                >
-                  <div className="flex h-8 items-center justify-center gap-1" style={{ background: m.swatch[0] }}>
-                    <span className="size-2.5 rounded-full" style={{ background: m.swatch[2] }} />
-                    <span className="size-2.5 rounded-full" style={{ background: m.swatch[3] }} />
-                    <span className="size-2.5 rounded-full" style={{ background: m.swatch[1] }} />
-                  </div>
-                  <div className="px-2 py-1.5">
-                    <div className="flex items-center justify-between gap-1 text-[12px] font-medium text-fg">
-                      <span className="truncate">{m.label}</span>
-                      {active && (
-                        <span className="shrink-0 text-accent">
-                          <CheckIcon />
-                        </span>
-                      )}
-                    </div>
-                    <div className="truncate text-[10px] text-faint">{m.blurb}</div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </Section>
-
-        <Section
-          title="Graph"
-          open={openSections.has("graph")}
-          onToggle={() => toggleSection("graph")}
-        >
-          <div className="flex items-center justify-between gap-2 px-3 py-2">
-            <label className="text-[12px] text-fg" htmlFor="commits-per-page">
-              Commits per page
+          <h2>Graph</h2>
+          <div className="setrow">
+            <label className="stack grow" htmlFor="commits-per-page">
+              <b>Commits per page</b>
+              <span className="meta">Between 50 and 1,000.</span>
             </label>
             <input
               id="commits-per-page"
+              className="field"
+              style={{ width: 90 }}
               type="number"
               min={50}
               max={1000}
@@ -763,58 +593,91 @@ export function SettingsView({
               onKeyDown={(e) => {
                 if (e.key === "Enter") e.currentTarget.blur();
               }}
-              className="w-20 rounded-md border border-edge bg-surface px-1.5 py-1 text-[12px] outline-none focus:border-accent"
             />
           </div>
-          <label className="flex items-center gap-2.5 px-3 py-2 text-[12px] text-fg hover:bg-hover">
-            <input
-              type="checkbox"
-              className="size-3.5 shrink-0 accent-accent"
-              checked={settings.showRemoteBranches}
-              onChange={(e) => void patch({ showRemoteBranches: e.target.checked })}
-            />
-            Show remote branches by default
-          </label>
-        </Section>
+          <Toggle
+            title="Show remote branches"
+            info="List remote branches in the sidebar by default."
+            checked={settings.showRemoteBranches}
+            onChange={(on) => void patch({ showRemoteBranches: on })}
+          />
 
-        <Section
-          title="Updates"
-          open={openSections.has("updates")}
-          onToggle={() => toggleSection("updates")}
-        >
-          <UpdatesBody canSelfUpdate={platform.canSelfUpdate} autoCheck={checkUpdates} />
-        </Section>
-
-        <Section
-          title="Commands"
-          badge={COMMAND_COUNT}
-          open={openSections.has("commands")}
-          onToggle={() => toggleSection("commands")}
-        >
-          <p className="mb-2 px-3 text-[10px] leading-relaxed text-faint">
-            The git command each button runs, for reference. Read-only — select any line to copy.
+          <h2>Open worktrees in</h2>
+          <p className="meta" style={{ marginBottom: 8 }}>
+            Commands to open a worktree. <code className="mono">{"{path}"}</code> is replaced with
+            the worktree folder. The selected one is the default.
           </p>
-          <div className="flex flex-col gap-3">
-            {COMMAND_GROUPS.map((g) => (
-              <div key={g.group}>
-                <GroupLabel>{g.group}</GroupLabel>
-                <div className="flex flex-col">
-                  {g.items.map((c) => (
-                    <div
-                      key={c.action}
-                      className="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-x-2 px-3 py-1"
-                    >
-                      <span className="truncate text-[11px] text-muted">{c.action}</span>
-                      <code className="min-w-0 overflow-x-auto rounded-sm bg-panel2 px-1.5 py-0.5 font-mono text-[10.5px] whitespace-nowrap text-fg select-text">
-                        {c.cmd}
-                      </code>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
+          {targets.map((t, i) => (
+            <div key={t.id} className="setrow" style={{ gap: 8 }}>
+              <input
+                type="radio"
+                name="default-open-target"
+                style={{ accentColor: "var(--sky)", flex: "none" }}
+                checked={settings.defaultOpenTarget === t.id}
+                onChange={() => void patch({ defaultOpenTarget: t.id })}
+                title="Use as the default"
+                aria-label={`Use ${t.name} as the default`}
+              />
+              <input
+                className="field"
+                style={{ width: 96, flex: "none" }}
+                value={t.name}
+                placeholder="Name"
+                aria-label="Target name"
+                onChange={(e) => editTarget(i, { name: e.target.value })}
+                onBlur={commitTargets}
+              />
+              <input
+                className="field mono"
+                value={t.command}
+                placeholder="code {path}"
+                aria-label="Target command"
+                onChange={(e) => editTarget(i, { command: e.target.value })}
+                onBlur={commitTargets}
+              />
+              <IconButton
+                icon="x"
+                label={`Remove ${t.name}`}
+                onClick={() => removeOpenTarget(t.id)}
+              />
+            </div>
+          ))}
+          <div className="setrow">
+            <button className="btn bordered" onClick={addTarget}>
+              <Icon name="plus" size={14} />
+              Add target
+            </button>
           </div>
-        </Section>
+
+          <h2>Updates</h2>
+          <UpdatesBody canSelfUpdate={platform.canSelfUpdate} autoCheck={checkUpdates} />
+
+          <h2>Git commands</h2>
+          <p className="meta" style={{ marginBottom: 8 }}>
+            The git command each button runs, for reference. Select any line to copy it.
+          </p>
+          {COMMAND_GROUPS.map((g) => (
+            <details key={g.group} className="setrow" style={{ display: "block" }}>
+              <summary style={{ cursor: "default" }}>
+                <b>{g.group}</b> <span className="meta">{g.items.length}</span>
+              </summary>
+              {g.items.map((c) => (
+                <div
+                  key={c.action}
+                  className="row"
+                  style={{ gap: 10, paddingTop: 8, alignItems: "baseline" }}
+                >
+                  <span className="meta" style={{ width: 110, flex: "none" }}>
+                    {c.action}
+                  </span>
+                  <code className="mono grow select-text" style={{ overflowWrap: "anywhere" }}>
+                    {c.cmd}
+                  </code>
+                </div>
+              ))}
+            </details>
+          ))}
+        </div>
       </div>
 
       {removeTarget && (
