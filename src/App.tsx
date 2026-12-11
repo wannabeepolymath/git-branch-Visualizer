@@ -382,14 +382,14 @@ export default function App() {
 
   if (!settings || !platform) {
     return (
-      <main className="flex h-screen w-screen items-center justify-center bg-surface select-none">
-        <span className="text-[12px] text-faint">Loading…</span>
+      <main className="window grid place-items-center">
+        <span className="meta">Loading…</span>
       </main>
     );
   }
 
   return (
-    <main className="flex h-screen w-screen flex-col overflow-hidden bg-surface text-[13px] text-fg select-none">
+    <main className="window shell">
       <Header
         settings={settings}
         activeRepo={activeRepo}

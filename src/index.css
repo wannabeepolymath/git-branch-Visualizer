@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./workspace.css";
 
 /*
  * Theming: one semantic token layer, three palettes selected by `data-theme` on
@@ -32,203 +33,134 @@
   --color-tag-fg: var(--tag-fg);
 }
 
-/* ---- A · Midnight (indigo-tinted dark; also the default before App sets data-theme) ---- */
-:root,
+/*
+ * Palettes come from the design prototype (design/workspace/app.css, `.window`).
+ * Each theme sets the prototype's tokens; the older names the Tailwind layer
+ * uses (--fg, --edge, --panel2 …) are aliases below, so every component shares
+ * one palette. Obsidian is the base: the other themes override only what differs.
+ */
+:root {
+  --bg: #101113;
+  --panel: #161719;
+  --raised: #212225;
+  --hover: #242629;
+  --line: #2c2e31;
+  --ctl: #393c40;
+  --ink: #f1f2f3;
+  --muted: #b7babe;
+  --sub: #999ea6;
+  --active: #2a2d30;
+  --inverted: #101214;
+  --green: #73dcb0;
+  --red: #ff8e92;
+  --orange: #ebbb79;
+  --sky: #86bcff;
+  --pink: #ee9dbd;
+  --lane0: var(--green);
+  --lane1: var(--sky);
+  --lane2: var(--orange);
+  --lane3: var(--pink);
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: "SFMono-Regular", ui-monospace, Menlo, Consolas, "Liberation Mono", monospace;
+  --app-font: var(--sans);
+  --pad: 18px;
+  --row: 35px;
+  color-scheme: dark;
+
+  /* Aliases for the Tailwind tokens (@theme above). */
+  --panel2: var(--raised);
+  --edge: var(--line);
+  --fg: var(--ink);
+  --faint: var(--sub);
+  --accent: var(--ink);
+  --accent-soft: var(--active);
+  --accent-fg: var(--inverted);
+  --good: var(--green);
+  --warn: var(--orange);
+  --add: var(--green);
+  --mod: var(--orange);
+  --del: var(--red);
+  --ren: var(--pink);
+  --sel-bg: var(--active);
+  --sel-fg: var(--ink);
+  --pill-bg: var(--raised);
+  --pill-fg: var(--muted);
+  --tag-bg: color-mix(in srgb, var(--orange) 13%, transparent);
+  --tag-fg: var(--orange);
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+}
+
 :root[data-theme="midnight"] {
   --bg: #0e1016;
-  --panel: #12141b;
-  --panel2: #171a22;
-  --edge: #23262f;
-  --fg: #d3d6df;
-  --muted: #868b98;
-  --faint: #5b606d;
-  --accent: #8b8cf6;
-  --accent-soft: rgba(139, 140, 246, 0.14);
-  --accent-fg: #0e1016;
-  --hover: rgba(255, 255, 255, 0.035);
-  --good: #4ade80;
-  --warn: #fbbf24;
-  --add: #4ade80;
-  --mod: #fbbf24;
-  --del: #f87171;
-  --ren: #c4a2f5;
-  --sel-bg: rgba(139, 140, 246, 0.13);
-  --sel-fg: #bcbdff;
-  --pill-bg: rgba(139, 140, 246, 0.16);
-  --pill-fg: #a9aaf8;
-  --tag-bg: rgba(251, 191, 36, 0.13);
-  --tag-fg: #f4c14e;
-  --app-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --radius-xs: 3px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 10px;
+  --panel: #141721;
+  --raised: #1d2130;
+  --line: #2d3143;
+  --ctl: #40475c;
+  --active: #282e3e;
+  --hover: #202534;
+  --sky: #a9beff;
 }
 
-/* ---- A2 · Obsidian (true black, neutral/monochrome accent) ---- */
-:root[data-theme="obsidian"] {
-  --bg: #000000;
-  --panel: #0a0a0b;
-  --panel2: #121214;
-  --edge: #242429;
-  --fg: #e6e6ea;
-  --muted: #8a8a92;
-  --faint: #55555d;
-  --accent: #e6e6ea;
-  --accent-soft: rgba(255, 255, 255, 0.10);
-  --accent-fg: #000000;
-  --hover: rgba(255, 255, 255, 0.045);
-  --good: #4ade80;
-  --warn: #fbbf24;
-  --add: #4ade80;
-  --mod: #fbbf24;
-  --del: #f87171;
-  --ren: #c4a2f5;
-  --sel-bg: rgba(255, 255, 255, 0.09);
-  --sel-fg: #ffffff;
-  --pill-bg: rgba(255, 255, 255, 0.10);
-  --pill-fg: #d4d4d8;
-  --tag-bg: rgba(251, 191, 36, 0.13);
-  --tag-fg: #f4c14e;
-  --app-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --radius-xs: 3px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 10px;
-}
-
-/* ---- A3 · Onyx (near-black, cool cyan accent) ---- */
-:root[data-theme="onyx"] {
-  --bg: #000305;
-  --panel: #07090c;
-  --panel2: #0d1116;
-  --edge: #1b232a;
-  --fg: #dbe6ea;
-  --muted: #7e8f96;
-  --faint: #4d5a61;
-  --accent: #22d3ee;
-  --accent-soft: rgba(34, 211, 238, 0.12);
-  --accent-fg: #001014;
-  --hover: rgba(34, 211, 238, 0.05);
-  --good: #4ade80;
-  --warn: #fbbf24;
-  --add: #4ade80;
-  --mod: #fbbf24;
-  --del: #f87171;
-  --ren: #c084fc;
-  --sel-bg: rgba(34, 211, 238, 0.10);
-  --sel-fg: #7fe9f5;
-  --pill-bg: rgba(34, 211, 238, 0.10);
-  --pill-fg: #67e8f9;
-  --tag-bg: rgba(251, 191, 36, 0.10);
-  --tag-fg: #fbbf24;
-  --app-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --radius-xs: 3px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 10px;
-}
-
-/* ---- A4 · Carbon (true black, warm amber accent) ---- */
 :root[data-theme="carbon"] {
-  --bg: #000000;
-  --panel: #0b0a08;
-  --panel2: #131210;
-  --edge: #272320;
-  --fg: #e8e4dc;
-  --muted: #8f887c;
-  --faint: #58534b;
-  --accent: #fbbf24;
-  --accent-soft: rgba(251, 191, 36, 0.12);
-  --accent-fg: #140f00;
-  --hover: rgba(251, 191, 36, 0.05);
-  --good: #4ade80;
-  --warn: #fb923c;
-  --add: #4ade80;
-  --mod: #fbbf24;
-  --del: #f87171;
-  --ren: #c4a2f5;
-  --sel-bg: rgba(251, 191, 36, 0.10);
-  --sel-fg: #f4cf6b;
-  --pill-bg: rgba(251, 191, 36, 0.12);
-  --pill-fg: #f4cf6b;
-  --tag-bg: rgba(196, 162, 245, 0.13);
-  --tag-fg: #c4a2f5;
-  --app-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --radius-xs: 3px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 10px;
+  --bg: #100f0d;
+  --panel: #171511;
+  --raised: #26231d;
+  --line: #353029;
+  --ctl: #484137;
+  --green: #c1da8a;
+  --sky: #f3c270;
+  --orange: #f6a27c;
+  --active: #332e23;
+  --hover: #27241d;
 }
 
-/* ---- B · Paper (light) ---- */
-:root[data-theme="paper"] {
-  --bg: #f4f6f5;
-  --panel: #ffffff;
-  --panel2: #f7f9f8;
-  --edge: #e4e8e7;
-  --fg: #1b2422;
-  --muted: #5f6b68;
-  --faint: #98a4a0;
-  --accent: #0f8a72;
-  --accent-soft: rgba(15, 138, 114, 0.10);
-  --accent-fg: #ffffff;
-  --hover: rgba(15, 138, 114, 0.05);
-  --good: #12a37a;
-  --warn: #c2410c;
-  --add: #12a37a;
-  --mod: #b45309;
-  --del: #dc2626;
-  --ren: #7c3aed;
-  --sel-bg: rgba(15, 138, 114, 0.10);
-  --sel-fg: #0b6b58;
-  --pill-bg: rgba(15, 138, 114, 0.12);
-  --pill-fg: #0b6b58;
-  --tag-bg: rgba(180, 83, 9, 0.12);
-  --tag-fg: #a2560a;
-  --app-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --radius-xs: 5px;
-  --radius-sm: 7px;
-  --radius-md: 10px;
-  --radius-lg: 13px;
-  --radius-xl: 16px;
+:root[data-theme="onyx"] {
+  --bg: #050608;
+  --panel: #0d1114;
+  --raised: #161d22;
+  --line: #212a31;
+  --ctl: #333e46;
+  --green: #58ded8;
+  --sky: #80bcfb;
+  --active: #162934;
+  --hover: #111f26;
 }
 
-/* ---- C · Terminal (dark, monospace) ---- */
 :root[data-theme="terminal"] {
-  --bg: #060a08;
-  --panel: #0a0f0c;
-  --panel2: #0d130f;
-  --edge: #17271c;
-  --fg: #cbe8d6;
-  --muted: #7d9c88;
-  --faint: #4c6355;
-  --accent: #4ade80;
-  --accent-soft: rgba(74, 222, 128, 0.13);
-  --accent-fg: #05100a;
-  --hover: rgba(74, 222, 128, 0.06);
-  --good: #4ade80;
-  --warn: #fbbf24;
-  --add: #4ade80;
-  --mod: #fbbf24;
-  --del: #ff6b6b;
-  --ren: #c084fc;
-  --sel-bg: rgba(74, 222, 128, 0.11);
-  --sel-fg: #8ffcb4;
-  --pill-bg: rgba(74, 222, 128, 0.10);
-  --pill-fg: #22d3ee;
-  --tag-bg: rgba(251, 191, 36, 0.10);
-  --tag-fg: #fbbf24;
-  --app-font: ui-monospace, "JetBrains Mono", "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
-  --radius-xs: 1px;
-  --radius-sm: 2px;
-  --radius-md: 2px;
-  --radius-lg: 3px;
-  --radius-xl: 4px;
+  --bg: #080d0a;
+  --panel: #0e1410;
+  --raised: #18241c;
+  --line: #24332a;
+  --ctl: #354d40;
+  --active: #203329;
+  --hover: #19261e;
+  --green: #72ef99;
+  --sky: #69d6de;
+  --app-font: var(--mono);
+}
+
+:root[data-theme="paper"] {
+  color-scheme: light;
+  --bg: #fff;
+  --panel: #f7f8f8;
+  --raised: #edeff0;
+  --hover: #eef1f1;
+  --line: #e2e5e6;
+  --ctl: #cdd1d3;
+  --ink: #162323;
+  --inverted: white;
+  --muted: #4d575b;
+  --sub: #60696e;
+  --active: #e7ebeb;
+  --green: #007458;
+  --red: #b93141;
+  --orange: #955808;
+  --sky: #1d64a5;
+  --pink: #aa4277;
 }
 
 html,
@@ -254,7 +186,13 @@ body {
   cursor: default;
   -webkit-font-smoothing: antialiased;
   font-family: var(--app-font);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.09px;
   color: var(--fg);
+}
+
+:root[data-theme="terminal"] body {
+  font-size: 12px;
 }
 
 #root {

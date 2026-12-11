@@ -48,37 +48,37 @@ function Rail({ row, railW, theme }: { row: GraphRow; railW: number; theme: Them
   const cy = ROW_H / 2;
   const paths: ReactNode[] = [];
   for (const j of row.passes) {
-    paths.push(<path key={`p${j}`} d={`M ${railX(j)} 0 V ${ROW_H}`} stroke={laneColor(j, theme)} />);
+    paths.push(<path key={`p${j}`} d={`M ${railX(j)} 0 V ${ROW_H}`} style={{ stroke: laneColor(j) }} />);
   }
   for (const j of row.ins) {
     const d =
       j === row.lane
         ? `M ${cx} 0 V ${cy}`
         : `M ${railX(j)} 0 Q ${railX(j)} ${cy} ${cx} ${cy}`;
-    paths.push(<path key={`i${j}`} d={d} stroke={laneColor(j, theme)} />);
+    paths.push(<path key={`i${j}`} d={d} style={{ stroke: laneColor(j) }} />);
   }
   for (const j of row.outs) {
     const d =
       j === row.lane
         ? `M ${cx} ${cy} V ${ROW_H}`
         : `M ${cx} ${cy} Q ${railX(j)} ${cy} ${railX(j)} ${ROW_H}`;
-    paths.push(<path key={`o${j}`} d={d} stroke={laneColor(j, theme)} />);
+    paths.push(<path key={`o${j}`} d={d} style={{ stroke: laneColor(j) }} />);
   }
   const isMerge = row.outs.length > 1;
-  const c = laneColor(row.lane, theme);
+  const c = laneColor(row.lane);
   // Terminal reads as a TUI: square nodes with a faint neon glow.
   const glow = theme === "terminal" ? { filter: `drop-shadow(0 0 1.8px ${c})` } : undefined;
   const node =
     theme === "terminal" ? (
       isMerge ? (
-        <rect x={cx - 3} y={cy - 3} width={6} height={6} strokeWidth={1.6} stroke={c} className="fill-surface" style={glow} />
+        <rect x={cx - 3} y={cy - 3} width={6} height={6} strokeWidth={1.6} className="fill-surface" style={{ stroke: c, ...glow }} />
       ) : (
-        <rect x={cx - 3} y={cy - 3} width={6} height={6} fill={c} style={glow} />
+        <rect x={cx - 3} y={cy - 3} width={6} height={6} style={{ fill: c, ...glow }} />
       )
     ) : isMerge ? (
-      <circle cx={cx} cy={cy} r={3} strokeWidth={1.5} stroke={c} className="fill-surface" />
+      <circle cx={cx} cy={cy} r={3} strokeWidth={1.5} className="fill-surface" style={{ stroke: c }} />
     ) : (
-      <circle cx={cx} cy={cy} r={3} fill={c} />
+      <circle cx={cx} cy={cy} r={3} style={{ fill: c }} />
     );
   return (
     <svg width={railW} height={ROW_H} className="shrink-0 overflow-hidden">
