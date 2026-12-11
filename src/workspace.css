@@ -281,7 +281,7 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
 .opbanner>.row:first-child { color:var(--red) }
 .opbanner .meta { line-height:1.5 }
 .pick { margin:0 10px 8px 35px; padding:6px 9px; border-radius:6px; background:var(--bg); color:var(--muted); font-size:11.5px; white-space:pre-wrap; overflow-wrap:anywhere }
-.endpoint { flex:0 1 auto; gap:5px }
+.endpoint { flex:1 1 0; gap:5px }
 .endpoint .hint { flex:none }
 .comparehead .dir { display:inline-flex; flex:none; color:var(--sub) }
 .swapbtn { gap:5px }
