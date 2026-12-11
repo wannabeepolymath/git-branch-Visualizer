@@ -245,6 +245,8 @@ export const CommitGraph = memo(function CommitGraph({
   refreshKey,
   theme,
   search,
+  reviewBranch,
+  onMarkReviewed,
   onToast,
   onChanged,
 }: {
@@ -255,6 +257,9 @@ export const CommitGraph = memo(function CommitGraph({
   refreshKey: number;
   theme: ThemeName;
   search: string; // raw text from the header's search box
+  /** Branch a "Mark reviewed here" checkpoint applies to (the focused one); null hides it. */
+  reviewBranch: string | null;
+  onMarkReviewed: (hash: string) => void;
   onToast: (msg: string) => void;
   onChanged: () => void;
 }) {
@@ -470,6 +475,14 @@ export const CommitGraph = memo(function CommitGraph({
       label: "Create branch here…",
       onClick: () => setPrompt({ x: m.x, y: m.y, hash: m.commit.hash }),
     },
+    ...(reviewBranch
+      ? [
+          {
+            label: `Mark ${reviewBranch} reviewed here`,
+            onClick: () => onMarkReviewed(m.commit.hash),
+          },
+        ]
+      : []),
     {
       label: "Checkout (detached)",
       onClick: () =>

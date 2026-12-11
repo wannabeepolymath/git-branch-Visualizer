@@ -50,6 +50,8 @@ export function ComparisonBody({
   onToast,
   extra,
   emptyLabel = "No differences",
+  viewed,
+  onToggleViewed,
 }: {
   repoId: string;
   base: string;
@@ -58,6 +60,9 @@ export function ComparisonBody({
   onToast: (msg: string) => void;
   extra?: (c: Comparison) => ReactNode;
   emptyLabel?: string;
+  /** Paths ticked as viewed (Reviews); omit to hide the checkboxes. */
+  viewed?: Set<string>;
+  onToggleViewed?: (path: string) => void;
 }) {
   const [data, setData] = useState<{ key: string; c: Comparison } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -183,16 +188,28 @@ export function ComparisonBody({
                     onToggleDiff={() => toggleDiff(f.path)}
                     actionsVisible
                     actions={
-                      <span className="font-mono text-[10px] tabular-nums">
-                        {f.additions === null ? (
-                          <span className="text-faint">bin</span>
-                        ) : (
-                          <>
-                            <span className="text-add">+{f.additions}</span>{" "}
-                            <span className="text-del">−{f.deletions}</span>
-                          </>
+                      <>
+                        {viewed && (
+                          <input
+                            type="checkbox"
+                            title="Viewed"
+                            aria-label={`Viewed ${f.path}`}
+                            checked={viewed.has(f.path)}
+                            onChange={() => onToggleViewed?.(f.path)}
+                            className="size-3 accent-[var(--accent)]"
+                          />
                         )}
-                      </span>
+                        <span className="font-mono text-[10px] tabular-nums">
+                          {f.additions === null ? (
+                            <span className="text-faint">bin</span>
+                          ) : (
+                            <>
+                              <span className="text-add">+{f.additions}</span>{" "}
+                              <span className="text-del">−{f.deletions}</span>
+                            </>
+                          )}
+                        </span>
+                      </>
                     }
                   />
                   {openDiff === f.path && <DiffView text={diffText} />}

@@ -1164,6 +1164,47 @@ pub fn diff_range_file(repo: &str, base: &str, head: &str, path: &str) -> Result
     git_capped(repo, &["diff", &format!("{}...{}", base.trim(), head.trim()), "--", &spec], false)
 }
 
+// ---- review checkpoints ----
+
+/// Where a branch stands against a review checkpoint. `tip` is None when the
+/// branch is gone. `rewritten`: the checkpoint is no longer in the branch's
+/// history (rebased or force-pushed), so `new` counts from the merge base.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewState {
+    pub tip: Option<String>,
+    pub new: u32,
+    pub rewritten: bool,
+}
+
+/// For each (checkpoint, branch): the branch tip and how far it moved past the
+/// checkpoint. A checkpoint equal to the branch name reports the tip with 0 new
+/// (used to start tracking a branch).
+pub fn review_states(repo: &str, items: &[(String, String)]) -> Vec<ReviewState> {
+    items
+        .iter()
+        .map(|(checkpoint, branch)| {
+            let gone = ReviewState { tip: None, new: 0, rewritten: false };
+            if verify_ref(repo, branch).is_err() {
+                return gone;
+            }
+            let Ok(tip) = git(repo, &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", branch.trim())]) else {
+                return gone;
+            };
+            let tip = tip.trim().to_string();
+            if verify_ref(repo, checkpoint).is_err() {
+                // The checkpoint commit is gone (garbage-collected): nothing to count from.
+                return ReviewState { tip: Some(tip), new: 0, rewritten: true };
+            }
+            let counts = git(repo, &["rev-list", "--left-right", "--count", &format!("{}...{tip}", checkpoint.trim()), "--"])
+                .unwrap_or_default();
+            let mut n = counts.split_whitespace().map(|x| x.parse::<u32>().unwrap_or(0));
+            let (behind, ahead) = (n.next().unwrap_or(0), n.next().unwrap_or(0));
+            ReviewState { tip: Some(tip), new: ahead, rewritten: behind > 0 }
+        })
+        .collect()
+}
+
 // ---- worktree management ----
 
 /// Where a new worktree for `branch` goes: beside the repo, "<repo>-<branch>"
@@ -1795,5 +1836,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         prune_worktrees(&repo).unwrap();
         assert_eq!(get_worktrees(&repo).unwrap().len(), 1);
+    }
+    #[test]
+    fn review_states_track_new_commits_and_rewrites() {
+        let repo = scratch_repo("reviews");
+        commit(&repo, "a", "1", "base");
+        git(&repo, &["checkout", "-q", "-b", "feat"]).unwrap();
+        commit(&repo, "a", "2", "reviewed");
+        let seen = git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let start = review_states(&repo, &[("feat".into(), "feat".into())]);
+        assert_eq!(start, vec![ReviewState { tip: Some(seen.clone()), new: 0, rewritten: false }]);
+
+        commit(&repo, "a", "3", "new 1");
+        commit(&repo, "a", "4", "new 2");
+        let st = &review_states(&repo, &[(seen.clone(), "feat".into())])[0];
+        assert_eq!((st.new, st.rewritten), (2, false));
+
+        // Rewrite: drop "reviewed" from the branch's history.
+        git(&repo, &["reset", "-q", "--hard", "main"]).unwrap();
+        commit(&repo, "a", "5", "rewritten");
+        let st = &review_states(&repo, &[(seen.clone(), "feat".into())])[0];
+        assert_eq!((st.new, st.rewritten), (1, true));
+
+        let gone = &review_states(&repo, &[(seen, "deleted-branch".into())])[0];
+        assert_eq!(gone.tip, None);
     }
 }

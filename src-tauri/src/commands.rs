@@ -564,3 +564,14 @@ pub async fn prune_worktrees(state: State<'_, AppState>, repo_id: String) -> Res
     let path = state.repo_path(&repo_id)?;
     git::prune_worktrees(&path)
 }
+
+/// Each (checkpoint commit, branch) pair's tip and new-commit count.
+#[tauri::command]
+pub async fn review_states(
+    state: State<'_, AppState>,
+    repo_id: String,
+    items: Vec<(String, String)>,
+) -> Result<Vec<git::ReviewState>, String> {
+    let path = state.repo_path(&repo_id)?;
+    Ok(git::review_states(&path, &items))
+}

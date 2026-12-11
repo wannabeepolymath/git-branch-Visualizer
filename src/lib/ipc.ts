@@ -295,6 +295,17 @@ export const removeWorktree = (repoId: string, worktreePath: string): Promise<vo
 export const pruneWorktrees = (repoId: string): Promise<void> =>
   invoke("prune_worktrees", { repoId });
 
+/** A branch against its review checkpoint (see git::review_states). */
+export interface ReviewState {
+  tip: string | null; // null = branch gone
+  new: number;
+  rewritten: boolean;
+}
+
+/** For each [checkpoint commit, branch]: tip and commits since. [b, b] just resolves b's tip. */
+export const reviewStates = (repoId: string, items: [string, string][]): Promise<ReviewState[]> =>
+  invoke("review_states", { repoId, items });
+
 /**
  * Subscribe to backend repo-change notifications (sent only while the window is
  * visible). `changedAt` is when the last change was seen, in unix ms. Resolves to

@@ -28,6 +28,7 @@ import { ChangesView, changeCount, useWorkingStatus } from "./components/Changes
 import { CommitGraph } from "./components/CommitGraph";
 import { CompareView, defaultBase } from "./components/CompareView";
 import { Header } from "./components/Header";
+import { ReviewsView, useReviews } from "./components/ReviewsView";
 import { WorktreesView } from "./components/WorktreesView";
 import { SettingsView } from "./components/SettingsView";
 import { Toast, useToast } from "./components/Toast";
@@ -39,6 +40,7 @@ const TABS = [
   ["changes", "Changes"],
   ["compare", "Compare"],
   ["worktrees", "Worktrees"],
+  ["reviews", "Reviews"],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 const savedTab = (): Tab => {
@@ -152,6 +154,14 @@ export default function App() {
   );
   const dirtyCount = changeCount(workStatus);
   const focusedBranch = worktrees.find((w) => w.path === focusedWorktree)?.branch ?? null;
+  const reviews = useReviews(repoId, refreshKey, show);
+  const { mark: markReviewed } = reviews;
+  const markFocusedReviewed = useCallback(
+    (hash: string) => {
+      if (focusedBranch) markReviewed(focusedBranch, hash).catch((e: unknown) => show(String(e)));
+    },
+    [focusedBranch, markReviewed, show],
+  );
   const compareBase = comparePair?.base ?? defaultBase(branches);
   const compareHead = comparePair?.head ?? focusedBranch ?? "HEAD";
   const openCompare = useCallback(
@@ -435,6 +445,11 @@ export default function App() {
                 }`}
               >
                 {label}
+                {id === "reviews" && reviews.newTotal > 0 && (
+                  <span className="rounded-full bg-accent-soft px-1.5 text-[10px] leading-[15px] text-accent tabular-nums">
+                    {reviews.newTotal}
+                  </span>
+                )}
                 {id === "changes" && dirtyCount > 0 && (
                   <span className="rounded-full bg-warn/15 px-1.5 text-[10px] leading-[15px] text-warn tabular-nums">
                     {dirtyCount}
@@ -443,7 +458,16 @@ export default function App() {
               </button>
             ))}
           </nav>
-          {tab === "worktrees" ? (
+          {tab === "reviews" ? (
+            <ReviewsView
+              repoId={activeRepo.id}
+              branches={branches}
+              suggest={focusedBranch}
+              reviews={reviews}
+              refreshKey={refreshKey}
+              onToast={show}
+            />
+          ) : tab === "worktrees" ? (
             <WorktreesView
               repos={settings.repos}
               activeRepoId={activeRepo.id}
@@ -539,6 +563,8 @@ export default function App() {
                   refreshKey={refreshKey}
                   theme={theme}
                   search={commitSearch}
+                  reviewBranch={focusedBranch}
+                  onMarkReviewed={markFocusedReviewed}
                   onToast={show}
                   onChanged={refresh}
                 />
