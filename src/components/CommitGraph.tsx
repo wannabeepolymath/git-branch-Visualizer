@@ -88,12 +88,17 @@ function Rail({ row, railW }: { row: GraphRow; railW: number }) {
   );
 }
 
-const refLabel = (r: string) => (r.startsWith("tag:") ? r.slice(4) : r);
+const refLabel = (r: string) => r.replace(/^tag:\s*/, "");
 
 /** The one ref a row shows: a local branch or tag first, then a remote. */
-function pickRef(refs: string[], remotes: ReadonlySet<string>): string | null {
+/** The ref a row's pill shows: the current branch, else a local one, else any. */
+function pickRef(
+  refs: string[],
+  remotes: ReadonlySet<string>,
+  current: string | null,
+): string | null {
   const real = refs.filter((r) => r !== "HEAD");
-  return real.find((r) => !remotes.has(r)) ?? real[0] ?? null;
+  return real.find((r) => r === current) ?? real.find((r) => !remotes.has(r)) ?? real[0] ?? null;
 }
 
 const ago = (unix: number) => {
@@ -268,6 +273,7 @@ export const CommitGraph = memo(function CommitGraph({
   const [narrowOpen, setNarrowOpen] = useState(false);
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; commit: CommitInfo } | null>(null);
+  const [refsMenu, setRefsMenu] = useState<{ x: number; y: number; refs: string[] } | null>(null);
   const [prompt, setPrompt] = useState<{ x: number; y: number; hash: string } | null>(null);
   const [query, setQuery] = useState(""); // debounced `search`; drives the log query
   useEffect(() => {
@@ -491,7 +497,8 @@ export const CommitGraph = memo(function CommitGraph({
     const c = commits[i];
     const row = rows[i]; // undefined while searching (no layout)
     if (!c) break;
-    const ref = pickRef(c.refs, remotes);
+    const ref = pickRef(c.refs, remotes, currentBranch);
+    const others = c.refs.filter((r) => r !== "HEAD" && r !== ref);
     const name = ref && refLabel(ref);
     const isTag = ref?.startsWith("tag:") ?? false;
     const current = ref !== null && ref === currentBranch;
@@ -524,6 +531,18 @@ export const CommitGraph = memo(function CommitGraph({
             {current && <i className="pip green" />}
             <Icon name={isTag ? "tag" : "branch"} size={11} />
             <span className="name">{name}</span>
+          </button>
+        )}
+        {others.length > 0 && (
+          <button
+            className="chip muted"
+            title={`Also here: ${others.map(refLabel).join(", ")}`}
+            onClick={(e) => {
+              const b = e.currentTarget.getBoundingClientRect();
+              setRefsMenu({ x: b.left, y: b.bottom + 4, refs: [ref!, ...others] });
+            }}
+          >
+            +{others.length}
           </button>
         )}
         <button
@@ -594,6 +613,25 @@ export const CommitGraph = memo(function CommitGraph({
 
       {menu && (
         <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu)} onClose={() => setMenu(null)} />
+      )}
+      {refsMenu && (
+        <ContextMenu
+          x={refsMenu.x}
+          y={refsMenu.y}
+          items={refsMenu.refs.map((r) => ({
+            label: refLabel(r),
+            meta:
+              r === currentBranch
+                ? "current"
+                : r.startsWith("tag:")
+                  ? "tag"
+                  : remotes.has(r)
+                    ? "remote"
+                    : "branch",
+            onClick: () => copy(refLabel(r), "Name copied"),
+          }))}
+          onClose={() => setRefsMenu(null)}
+        />
       )}
       {prompt && (
         <PromptPopover
