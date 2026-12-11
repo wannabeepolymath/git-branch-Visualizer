@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Branch Visualizer · Design preview</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="comments.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div id="app">
+    <header class="studio" aria-label="Prototype controls">
+      <div class="brand">
+        <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true"><circle cx="6" cy="5" r="2.6"/><circle cx="6" cy="19" r="2.6"/><circle cx="18" cy="6" r="2.6"/><path d="M6 8v8M18 9c0 7-12 1-12 8"/></svg>
+        <strong>Branch Visualizer</strong><span>Design preview</span>
+      </div>
+      <div id="sizes"></div>
+    </header>
+    <div class="stage">
+      <div class="window" id="window" data-theme="obsidian">
+        <div id="shell"></div>
+        <div id="layer"></div>
+        <div id="toast" role="status" aria-live="polite" hidden></div>
+      </div>
+    </div>
+    <div class="credits"><span>Interactive prototype · Sample data</span><a href="https://unsplash.com/photos/qfmd9bu7IgA" target="_blank" rel="noreferrer">Photo by Forrest Cavale</a></div>
+  </div>
+  <script src="app.js"></script>
+  <script src="comments.js"></script>
+</body>
+</html>

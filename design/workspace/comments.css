@@ -1,0 +1,32 @@
+.wf-ui { font: 14px/1.4 var(--sans, system-ui, sans-serif); }
+.wf-commenting, .wf-commenting * { cursor: crosshair !important; }
+.wf-hover { outline: 2px dashed #ffcf5c !important; outline-offset: 2px; }
+.wf-pins { position: fixed; inset: 0; pointer-events: none; z-index: 50; }
+.wf-pin { position: fixed; pointer-events: auto; transform: translate(-50%, -100%); min-width: 26px; height: 26px; padding: 0 6px; border-radius: 13px 13px 13px 2px; border: 2px solid #0e0f11; background: #ffcf5c; color: #1a1205; font: 700 12px var(--mono, ui-monospace, monospace); cursor: pointer; box-shadow: 0 2px 8px #0009; }
+.wf-bar { position: fixed; left: 50%; transform: translateX(-50%); top: 10px; z-index: 60; display: flex; gap: 8px; }
+.wf-btn { min-height: 36px; padding: 6px 14px; border-radius: 8px; border: 1px solid #3a3f46; background: #1b1e22; color: #e8e9eb; cursor: pointer; font: inherit; }
+.wf-btn:hover { background: #23272c; }
+.wf-btn.on, .wf-btn.primary { background: #ffcf5c; border-color: #ffcf5c; color: #1a1205; font-weight: 600; }
+.wf-pop { position: fixed; z-index: 70; width: 320px; background: #1b1e22; border: 1px solid #3a3f46; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 12px 32px #000a; }
+.wf-pop textarea { width: 100%; resize: vertical; background: #0e0f11; color: #e8e9eb; border: 1px solid #3a3f46; border-radius: 8px; padding: 8px; font: inherit; outline: none; }
+.wf-pop textarea:focus { border-color: #ffcf5c; }
+.wf-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.wf-muted { color: #959ca5; font-size: 12px; overflow-wrap: anywhere; }
+.wf-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wf-drawer { position: fixed; right: 0; top: 0; bottom: 0; z-index: 65; width: 340px; max-width: 100vw; background: #141619; border-left: 1px solid #3a3f46; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.wf-item { border: 1px solid #2a2e34; border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.wf-item.done { opacity: .5; }
+.wf-link { all: unset; cursor: pointer; font: 12px var(--mono, ui-monospace, monospace); color: #ffcf5c; }
+.wf-toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 80; background: #1b1e22; border: 1px solid #3a3f46; border-radius: 8px; padding: 8px 14px; }
+.wf-thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
+.wf-thumbs:empty { display: none; }
+.wf-thumbs img { width: 88px; height: 60px; object-fit: cover; border-radius: 6px; border: 1px solid #3a3f46; }
+.wf-reply { margin: 0; padding: 8px 10px; border-left: 2px solid #7b96ff; background: #1a1d2b; border-radius: 0 6px 6px 0; font-size: 13px; white-space: pre-wrap; }
+.wf-reply::before { content: "Reply  "; font-weight: 600; color: #7b96ff; }
+.wf-col { display: flex; flex-direction: column; gap: 10px; }
+.wf-ui textarea { cursor: text !important; }
+.wf-ui button { cursor: pointer !important; }
+.wf-item textarea { width: 100%; resize: vertical; background: #0e0f11; color: #e8e9eb; border: 1px solid #3a3f46; border-radius: 8px; padding: 8px; font: inherit; outline: none; }
+.wf-item textarea:focus { border-color: #ffcf5c; }
+.wf-pin.fixed { background: #6fcf97; color: #0b2015; }
+.wf-fixed { align-self: flex-start; font: 600 11px var(--mono, ui-monospace, monospace); letter-spacing: .04em; color: #0b2015; background: #6fcf97; border-radius: 4px; padding: 2px 6px; }
