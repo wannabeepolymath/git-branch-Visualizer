@@ -11,6 +11,7 @@ import {
   getPlatformInfo,
   getWorktrees,
   getSettings,
+  openWorktree,
   normalizeTheme,
   onRepoChanged,
   onTrayMenu,
@@ -27,7 +28,9 @@ import { BranchPane } from "./components/BranchPane";
 import { ChangesView, changeCount, useWorkingStatus } from "./components/ChangesView";
 import { CommitGraph } from "./components/CommitGraph";
 import { CompareView, defaultBase } from "./components/CompareView";
-import { Header } from "./components/Header";
+import { Footer, Header, useBranchMenu, useSync } from "./components/Header";
+import { ContextMenu } from "./components/ContextMenu";
+import { Icon, type IconName } from "./components/Icon";
 import { ReviewsView, useReviews } from "./components/ReviewsView";
 import { WorktreesView } from "./components/WorktreesView";
 import { SettingsView } from "./components/SettingsView";
@@ -36,12 +39,12 @@ import { Toast, useToast } from "./components/Toast";
 const DEFAULT_SIDEBAR_WIDTH = 168;
 
 const TABS = [
-  ["history", "History"],
-  ["changes", "Changes"],
-  ["compare", "Compare"],
-  ["worktrees", "Worktrees"],
-  ["reviews", "Reviews"],
-] as const;
+  ["history", "History", "graph"],
+  ["changes", "Changes", "changes"],
+  ["compare", "Compare", "compare"],
+  ["worktrees", "Worktrees", "worktrees"],
+  ["reviews", "Reviews", "reviews"],
+] as const satisfies readonly (readonly [string, string, IconName])[];
 type Tab = (typeof TABS)[number][0];
 const savedTab = (): Tab => {
   const t = localStorage.getItem("bv.tab");
@@ -150,7 +153,13 @@ export default function App() {
     reload: reloadStatus,
   } = useWorkingStatus(repoId, worktreeArg, refreshKey, show);
   const dirtyCount = changeCount(workStatus);
-  const focusedBranch = worktrees.find((w) => w.path === focusedWorktree)?.branch ?? null;
+  const focusedTree = worktrees.find((w) => w.path === focusedWorktree);
+  const focusedBranch = focusedTree?.branch ?? null;
+  const focusedBranchInfo = branches.find((b) => !b.isRemote && b.name === focusedBranch) ?? null;
+  const branchLabel = focusedBranch ?? (focusedTree ? focusedTree.head.slice(0, 7) : null);
+  const sync = useSync(repoId, worktreeArg, focusedBranchInfo, refresh, show);
+  const branchMenu = useBranchMenu(repoId, branches, focusedBranch, worktreeArg, refresh, show);
+  const [openIn, setOpenIn] = useState<{ x: number; y: number } | null>(null);
   const reviews = useReviews(repoId, refreshKey, show);
   const { mark: markReviewed } = reviews;
   const markFocusedReviewed = useCallback(
@@ -171,10 +180,15 @@ export default function App() {
   const openCompare = useCallback(
     (base: string, head: string) => {
       setComparePair({ base, head });
+      setView("main");
       setTab("compare");
     },
     [setTab],
   );
+  const compareUpstream = () => {
+    if (focusedBranchInfo?.upstream)
+      openCompare(focusedBranchInfo.upstream, focusedBranchInfo.name);
+  };
 
   // null clears to "all branches". additive (⌘/Ctrl-click) toggles a ref in the set; plain click focuses one.
   const selectRef = useCallback((ref: string | null, additive: boolean) => {
@@ -399,10 +413,8 @@ export default function App() {
         onSwitchRepo={(id) => void switchRepo(id)}
         onAddRepo={() => void addRepository()}
         onToggleSettings={() => setView((v) => (v === "settings" ? "main" : "settings"))}
-        onChanged={refresh}
         onToast={show}
         onResetWindow={resetWindow}
-        worktreeArg={worktreeArg}
         commitSearch={commitSearch}
         onCommitSearch={(q) => {
           setCommitSearch(q);
@@ -410,7 +422,48 @@ export default function App() {
         }}
         refreshKey={refreshKey}
         onSettingsChange={setSettings}
+        branchLabel={branchLabel}
+        onBranchMenu={branchMenu.open}
+        sync={sync}
+        onCompareUpstream={compareUpstream}
       />
+      {activeRepo && (
+        <nav aria-label="Workspace" className="nav">
+          {TABS.map(([id, label, icon]) => (
+            <button
+              key={id}
+              className="route"
+              aria-current={view === "main" && tab === id ? "page" : undefined}
+              onClick={() => {
+                setView("main");
+                setTab(id);
+              }}
+            >
+              <Icon name={icon} size={15} />
+              {label}
+              {id === "changes" && dirtyCount > 0 && <span className="count">{dirtyCount}</span>}
+              {id === "reviews" && reviews.newTotal > 0 && (
+                <span className="count sky">{reviews.newTotal}</span>
+              )}
+            </button>
+          ))}
+          <div className="grow" />
+          {focusedWorktree && settings.openTargets.length > 0 && (
+            <button
+              className="btn not-small"
+              title="Open worktree in…"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setOpenIn({ x: r.right - 232, y: r.bottom + 4 });
+              }}
+            >
+              <Icon name="terminal" size={15} />
+              Open in
+              <Icon name="down" size={13} />
+            </button>
+          )}
+        </nav>
+      )}
       {view === "settings" ? (
         <SettingsView
           settings={settings}
@@ -437,35 +490,6 @@ export default function App() {
         </div>
       ) : (
         <>
-          <nav
-            aria-label="Views"
-            className="flex h-8 shrink-0 items-stretch gap-4 border-b border-edge px-3"
-          >
-            {TABS.map(([id, label]) => (
-              <button
-                key={id}
-                aria-current={tab === id ? "page" : undefined}
-                onClick={() => setTab(id)}
-                className={`-mb-px flex items-center gap-1.5 border-b-2 text-[12px] font-medium ${
-                  tab === id
-                    ? "border-accent text-fg"
-                    : "border-transparent text-faint hover:text-muted"
-                }`}
-              >
-                {label}
-                {id === "reviews" && reviews.newTotal > 0 && (
-                  <span className="rounded-full bg-accent-soft px-1.5 text-[10px] leading-[15px] text-accent tabular-nums">
-                    {reviews.newTotal}
-                  </span>
-                )}
-                {id === "changes" && dirtyCount > 0 && (
-                  <span className="rounded-full bg-warn/15 px-1.5 text-[10px] leading-[15px] text-warn tabular-nums">
-                    {dirtyCount}
-                  </span>
-                )}
-              </button>
-            ))}
-          </nav>
           {tab === "reviews" ? (
             <ReviewsView
               repoId={activeRepo.id}
@@ -581,6 +605,36 @@ export default function App() {
             </div>
           )}
         </>
+      )}
+      {activeRepo && (
+        <Footer
+          path={focusedWorktree || null}
+          branchLabel={branchLabel}
+          onBranchMenu={branchMenu.open}
+          onWorktrees={() => {
+            setView("main");
+            setTab("worktrees");
+          }}
+          sync={sync}
+          onSync={compareUpstream}
+          onSettings={() => setView((v) => (v === "settings" ? "main" : "settings"))}
+        />
+      )}
+      {branchMenu.menu}
+      {openIn && activeRepo && (
+        <ContextMenu
+          x={openIn.x}
+          y={openIn.y}
+          onClose={() => setOpenIn(null)}
+          items={settings.openTargets.map((t) => ({
+            label: t.name,
+            meta: t.id === settings.defaultOpenTarget ? "default" : undefined,
+            onClick: () =>
+              openWorktree(activeRepo.id, focusedWorktree, t.id).catch((e: unknown) =>
+                show(String(e)),
+              ),
+          }))}
+        />
       )}
       <Toast message={toast} />
     </main>

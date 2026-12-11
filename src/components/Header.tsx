@@ -1,43 +1,85 @@
-import { useEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import {
+  checkout,
   fetchRepo,
   getBranches,
   getStatus,
   pullRepo,
+  pushBranch,
   quitApp,
   removeRepo,
   reorderRepos,
   updateSettings,
+  type BranchInfo,
   type RepoInfo,
   type Settings,
 } from "../lib/ipc";
-import { ContextMenu, PromptPopover, useDismiss } from "./ContextMenu";
-
-function PlusIcon() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-      <path d="M12 5v14M5 12h14" />
-    </svg>
-  );
-}
+import { relTime } from "../lib/relTime";
+import { ContextMenu, PromptPopover, useDismiss, type MenuItem } from "./ContextMenu";
+import { Icon, type IconName } from "./Icon";
 
 // Fixed hues (not theme tokens) so a project keeps its colour across themes.
-const MONO_COLORS = ["#8b8cf6", "#4ade80", "#fbbf24", "#f472b6", "#60a5fa", "#c4a2f5", "#fb923c", "#2dd4bf"];
+const MONO_COLORS = [
+  "#8ee1bf",
+  "#aacbfc",
+  "#ebc38b",
+  "#eab1c4",
+  "#c7b5f5",
+  "#9fdde6",
+  "#f0a58c",
+  "#cfe39a",
+];
 
-function Monogram({ repo, dim = false }: { repo: RepoInfo; dim?: boolean }) {
+export function Monogram({ repo }: { repo: RepoInfo }) {
   let h = 0;
   for (const c of repo.id) h = (h * 31 + c.charCodeAt(0)) | 0;
   const words = repo.name.split(/[-_. ]+/).filter(Boolean);
   const text = (words.length > 1 ? words[0][0] + words[1][0] : repo.name.slice(0, 2)).toUpperCase();
   return (
     <span
-      className={`flex size-5 shrink-0 items-center justify-center rounded-[5px] text-[10px] font-bold text-[#0e1016] transition-opacity ${
-        dim ? "opacity-55 group-hover:opacity-100" : ""
-      }`}
-      style={{ background: MONO_COLORS[Math.abs(h) % MONO_COLORS.length] }}
+      className="monogram"
+      style={{ ["--t" as string]: MONO_COLORS[Math.abs(h) % MONO_COLORS.length] }}
     >
       {text}
     </span>
+  );
+}
+
+/** `~/code/repo` for a path under the home folder. */
+export const tildePath = (p: string) => p.replace(/^\/(Users|home)\/[^/]+/, "~");
+
+export function IconButton({
+  icon,
+  label,
+  className = "",
+  size = 16,
+  disabled = false,
+  onClick,
+}: {
+  icon: IconName;
+  label: string;
+  className?: string;
+  size?: number;
+  disabled?: boolean;
+  onClick: (e: MouseEvent<HTMLButtonElement>) => void;
+}) {
+  return (
+    <button
+      className={`ib ${className}`}
+      title={label}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <Icon name={icon} size={size} />
+    </button>
   );
 }
 
@@ -57,137 +99,103 @@ function statLabel(st: RepoStat | undefined): string {
   return parts.length ? ` — ${parts.join(", ")}` : "";
 }
 
-function RefreshIcon({ spinning }: { spinning: boolean }) {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={spinning ? "animate-spin" : undefined}
-    >
-      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-      <path d="M21 3v5h-5" />
-      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-      <path d="M8 16H3v5" />
-    </svg>
-  );
+export type Sync = ReturnType<typeof useSync>;
+
+/** Fetch / pull / push for the focused worktree, shared by the top bar and footer. */
+export function useSync(
+  repoId: string | null,
+  worktreeArg: string | undefined,
+  branch: BranchInfo | null,
+  onChanged: () => void,
+  onToast: (msg: string) => void,
+) {
+  const [busy, setBusy] = useState<"fetch" | "pull" | "push" | null>(null);
+  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
+  const [prevRepo, setPrevRepo] = useState(repoId);
+  if (repoId !== prevRepo) {
+    setPrevRepo(repoId);
+    setFetchedAt(null);
+  }
+  const run = (kind: "fetch" | "pull" | "push", job: Promise<string>) => {
+    setBusy(kind);
+    job
+      .then((msg) => {
+        onToast(msg);
+        onChanged();
+      })
+      .catch((e: unknown) => onToast(String(e)))
+      .finally(() => setBusy(null));
+  };
+  const doFetch = () => {
+    if (!repoId || busy) return;
+    run(
+      "fetch",
+      fetchRepo(repoId).then((changed) => {
+        setFetchedAt(Date.now());
+        return changed ? "Fetched" : "Everything up to date";
+      }),
+    );
+  };
+  const doPull = () => {
+    if (!repoId || busy) return;
+    run(
+      "pull",
+      pullRepo(repoId, worktreeArg).then((pulled) => (pulled ? "Pulled" : "Already up to date")),
+    );
+  };
+  const doPush = () => {
+    if (!repoId || busy) return;
+    if (!branch) return onToast("Check out a branch to push");
+    const { name, upstream } = branch;
+    run(
+      "push",
+      pushBranch(repoId, name, upstream, !upstream, false).then(() =>
+        upstream ? `Pushed ${name}` : `Published ${name}`,
+      ),
+    );
+  };
+  return { busy, fetchedAt, branch, doFetch, doPull, doPush };
 }
 
-function SearchIcon() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="11" cy="11" r="7" />
-      <path d="m20 20-3.5-3.5" />
-    </svg>
-  );
-}
+/** "↑2 ↓1", "Publish", or "" when in sync. */
+export const syncText = (b: BranchInfo | null) =>
+  !b
+    ? ""
+    : !b.upstream
+      ? "Publish"
+      : [b.ahead ? `↑${b.ahead}` : "", b.behind ? `↓${b.behind}` : ""].filter(Boolean).join(" ");
 
-function PullIcon({ spinning }: { spinning: boolean }) {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={spinning ? "animate-pulse" : undefined}
-    >
-      <path d="M12 5v13" />
-      <path d="m6 12 6 6 6-6" />
-    </svg>
-  );
-}
-
-function PanelLeftIcon({ open }: { open: boolean }) {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <rect width="18" height="18" x="3" y="3" rx="2" />
-      <path d="M9 3v18" />
-      {open && <rect width="3" height="12" x="4.5" y="6" rx="1" fill="currentColor" stroke="none" />}
-    </svg>
-  );
-}
-
-function BackIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m15 18-6-6 6-6" />
-    </svg>
-  );
-}
-
-function RecenterIcon() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="7" />
-      <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
-      <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
-    </svg>
-  );
-}
-
-function PowerIcon() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 2v10" />
-      <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
-    </svg>
-  );
-}
-
-function GearIcon() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  );
-}
-
-const focusRing =
-  "focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none focus-visible:ring-inset";
-
-const iconBtn =
-  "flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent";
-
-function IconButton({
-  label,
-  active = false,
-  disabled = false,
-  tipLeft = false,
-  onClick,
-  children,
-}: {
-  label: string;
-  active?: boolean;
-  disabled?: boolean;
-  tipLeft?: boolean; // align tooltip to the left edge (for buttons near the window's left)
-  onClick: (e: MouseEvent<HTMLButtonElement>) => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      className={`group relative ${iconBtn} ${active ? "bg-hover text-fg" : ""}`}
-      aria-label={label}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {children}
-      <span
-        className={`pointer-events-none absolute top-full ${tipLeft ? "left-0" : "right-0"} z-50 mt-1 hidden rounded bg-fg px-1.5 py-0.5 text-[10px] whitespace-nowrap text-surface group-hover:block`}
-      >
-        {label}
-      </span>
-    </button>
-  );
+/** Local branches to switch the focused worktree to. */
+export function useBranchMenu(
+  repoId: string | null,
+  branches: BranchInfo[],
+  current: string | null,
+  worktreeArg: string | undefined,
+  onChanged: () => void,
+  onToast: (msg: string) => void,
+) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const open = (e: MouseEvent<HTMLElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setAt({ x: r.left, y: r.bottom + 4 });
+  };
+  const items: MenuItem[] = branches
+    .filter((b) => !b.isRemote)
+    .map((b) => ({
+      label: b.name,
+      meta: b.name === current ? "current" : undefined,
+      onClick: () => {
+        if (!repoId || b.name === current) return;
+        checkout(repoId, b.name, worktreeArg)
+          .then(() => {
+            onToast(`Switched to ${b.name}`);
+            onChanged();
+          })
+          .catch((err: unknown) => onToast(String(err)));
+      },
+    }));
+  const menu = at && <ContextMenu x={at.x} y={at.y} items={items} onClose={() => setAt(null)} />;
+  return { open, menu };
 }
 
 export function Header({
@@ -199,14 +207,16 @@ export function Header({
   onSwitchRepo,
   onAddRepo,
   onToggleSettings,
-  onChanged,
   onToast,
   onResetWindow,
-  worktreeArg,
   commitSearch,
   onCommitSearch,
   refreshKey,
   onSettingsChange,
+  branchLabel,
+  onBranchMenu,
+  sync,
+  onCompareUpstream,
 }: {
   settings: Settings;
   activeRepo: RepoInfo | null;
@@ -216,28 +226,30 @@ export function Header({
   onSwitchRepo: (repoId: string) => void;
   onAddRepo: () => void;
   onToggleSettings: () => void;
-  onChanged: () => void;
   onToast: (msg: string) => void;
   onResetWindow: () => void;
-  /** Focused worktree path for pull; undefined = the repo's main worktree. */
-  worktreeArg?: string;
   commitSearch: string;
   onCommitSearch: (q: string) => void;
   /** Bumps on every app refresh (incl. window reopen); re-reads rail status. */
   refreshKey: number;
   onSettingsChange: (s: Settings) => void;
+  /** Focused worktree's branch, or its short SHA when detached. */
+  branchLabel: string | null;
+  onBranchMenu: (e: MouseEvent<HTMLElement>) => void;
+  sync: Sync;
+  onCompareUpstream: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<{ x: number; y: number } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const closeSearch = () => {
     onCommitSearch("");
     setSearchOpen(false);
   };
-  const [fetching, setFetching] = useState(false);
-  const [pulling, setPulling] = useState(false);
   const [quitConfirm, setQuitConfirm] = useState<{ x: number; y: number } | null>(null);
+  const [more, setMore] = useState<{ x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  useDismiss(menuRef, () => setOpen(false));
+  const closeMenu = useCallback(() => setOpen(null), []);
+  useDismiss(menuRef, closeMenu);
 
   // Project rail: every repo except the ones the user unpinned. The active repo
   // always shows, even unpinned, so the bar says where you are.
@@ -257,7 +269,10 @@ export function Header({
           if (dead) return;
           const cur = bs.find((b) => b.isCurrent && !b.isRemote);
           const dirty = new Set([...st.staged, ...st.unstaged].map((f) => f.path)).size;
-          setStats((s) => ({ ...s, [id]: { dirty, behind: cur?.behind ?? 0, ahead: cur?.ahead ?? 0 } }));
+          setStats((s) => ({
+            ...s,
+            [id]: { dirty, behind: cur?.behind ?? 0, ahead: cur?.ahead ?? 0 },
+          }));
         },
         () => {}, // a repo that vanished just shows no dot
       );
@@ -268,7 +283,10 @@ export function Header({
   }, [railKey, refreshKey]);
 
   const togglePin = (id: string) => {
-    const next = { ...settings, hiddenRepoIds: hidden.includes(id) ? hidden.filter((h) => h !== id) : [...hidden, id] };
+    const next = {
+      ...settings,
+      hiddenRepoIds: hidden.includes(id) ? hidden.filter((h) => h !== id) : [...hidden, id],
+    };
     onSettingsChange(next); // optimistic; the save is a disk flush
     updateSettings(next).then(onSettingsChange, (e: unknown) => {
       onToast(String(e));
@@ -279,14 +297,20 @@ export function Header({
   // Right-click on a rail item; "Remove" asks first (it only forgets the repo —
   // nothing on disk is touched).
   const [railMenu, setRailMenu] = useState<{ x: number; y: number; repo: RepoInfo } | null>(null);
-  const [removeTarget, setRemoveTarget] = useState<{ x: number; y: number; repo: RepoInfo } | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<{
+    x: number;
+    y: number;
+    repo: RepoInfo;
+  } | null>(null);
 
   // Drag to reorder: pointer events, not HTML5 DnD (the Tauri webview claims drag
   // events for file drops). The rail previews `dragOrder` live; release saves it.
   const [dragOrder, setDragOrder] = useState<string[] | null>(null);
   const itemEls = useRef(new Map<string, HTMLButtonElement>());
   const justDragged = useRef(false);
-  const railShown = dragOrder ? dragOrder.flatMap((id) => rail.find((r) => r.id === id) ?? []) : rail;
+  const railShown = dragOrder
+    ? dragOrder.flatMap((id) => rail.find((r) => r.id === id) ?? [])
+    : rail;
   const startDrag = (e: ReactPointerEvent, id: string) => {
     if (e.button !== 0) return;
     const startX = e.clientX;
@@ -310,7 +334,10 @@ export function Header({
       justDragged.current = true; // swallow the click that follows the release
       const ids = [...order, ...settings.repos.map((r) => r.id).filter((x) => !order!.includes(x))];
       const prev = settings;
-      onSettingsChange({ ...settings, repos: ids.flatMap((x) => settings.repos.find((r) => r.id === x) ?? []) });
+      onSettingsChange({
+        ...settings,
+        repos: ids.flatMap((x) => settings.repos.find((r) => r.id === x) ?? []),
+      });
       reorderRepos(ids).then(onSettingsChange, (err: unknown) => {
         onToast(String(err));
         onSettingsChange(prev);
@@ -322,64 +349,37 @@ export function Header({
 
   // Bring the active project into view on switch or on return from settings.
   useEffect(() => {
-    if (activeRepo) itemEls.current.get(activeRepo.id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (activeRepo)
+      itemEls.current.get(activeRepo.id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeRepo?.id, inSettings]);
 
-  const doFetch = () => {
-    if (!activeRepo || fetching) return;
-    setFetching(true);
-    fetchRepo(activeRepo.id)
-      .then((changed) => {
-        onToast(changed ? "Fetched" : "Everything up to date");
-        onChanged();
-      })
-      .catch((e: unknown) => onToast(String(e)))
-      .finally(() => setFetching(false));
+  const at = (e: MouseEvent<HTMLElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return { x: r.left, y: r.bottom + 4 };
   };
-
-  const doPull = () => {
-    if (!activeRepo || pulling) return;
-    setPulling(true);
-    pullRepo(activeRepo.id, worktreeArg)
-      .then((pulled) => {
-        onToast(pulled ? "Pulled" : "Already up to date");
-        onChanged();
-      })
-      .catch((e: unknown) => onToast(String(e)))
-      .finally(() => setPulling(false));
-  };
+  const outgoing = sync.branch?.upstream ? sync.branch.ahead : 0;
 
   return (
-    <header
-      data-tauri-drag-region=""
-      className="relative flex h-10 shrink-0 items-center gap-1 border-b border-edge px-2"
-    >
-      <IconButton label="Reset size & position" tipLeft onClick={onResetWindow}>
-        <RecenterIcon />
-      </IconButton>
+    <header data-tauri-drag-region="" className="top">
+      {inSettings && <IconButton icon="back" label="Back" onClick={onToggleSettings} />}
+      <IconButton
+        icon="side"
+        label={sidebarVisible ? "Hide branch panel" : "Show branch panel"}
+        className={`not-small ${sidebarVisible ? "on" : ""}`}
+        disabled={!activeRepo || inSettings}
+        onClick={onToggleSidebar}
+      />
 
-      {inSettings ? (
-        <IconButton label="Back" tipLeft onClick={onToggleSettings}>
-          <BackIcon />
-        </IconButton>
-      ) : (
-        <IconButton
-          label={sidebarVisible ? "Hide branch panel" : "Show branch panel"}
-          tipLeft
-          disabled={!activeRepo}
-          onClick={onToggleSidebar}
+      {rail.length > 0 && (
+        <nav
+          aria-label="Projects"
+          className="projects min-w-0 overflow-x-auto [scrollbar-width:none]"
         >
-          <PanelLeftIcon open={sidebarVisible} />
-        </IconButton>
-      )}
-
-      {!inSettings && rail.length > 0 && (
-        <nav aria-label="Projects" className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
           {railShown.map((r) => {
             const active = r.id === activeRepo?.id;
             const pinned = !hidden.includes(r.id);
             const st = stats[r.id];
-            const dot = st?.dirty ? "bg-warn" : st?.behind ? "bg-accent" : null;
+            const dot = st?.dirty ? "orange" : st?.behind ? "sky" : null;
             return (
               <button
                 key={r.id}
@@ -389,11 +389,9 @@ export function Header({
                 }}
                 aria-current={active ? "true" : undefined}
                 title={`${r.name}${statLabel(st)}${pinned ? "" : " (not pinned)"}\n${r.path}\nDrag to reorder · right-click for options`}
-                className={`group relative flex h-[26px] shrink-0 items-center gap-1.5 rounded-md p-[3px] ${
-                  active
-                    ? `bg-panel2 pr-2 ${pinned ? "ring-1 ring-edge ring-inset" : "outline-1 -outline-offset-1 outline-muted outline-dashed"}`
-                    : "hover:bg-hover"
-                } ${dragOrder ? "cursor-grabbing" : ""} ${focusRing}`}
+                className={`repo ${dragOrder ? "cursor-grabbing" : ""} ${
+                  active && !pinned ? "outline-1 -outline-offset-1 outline-ctl outline-dashed" : ""
+                }`}
                 onPointerDown={(e) => startDrag(e, r.id)}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -407,10 +405,11 @@ export function Header({
                   if (!active) onSwitchRepo(r.id);
                 }}
               >
-                <Monogram repo={r} dim={!active} />
-                {active && <span className="max-w-[110px] truncate text-[12px] font-semibold">{r.name}</span>}
-                {!active && dot && (
-                  <span className={`absolute top-0 left-[19px] size-[7px] rounded-full ring-2 ring-surface ${dot}`} />
+                <Monogram repo={r} />
+                {active ? (
+                  <span className="name">{r.name}</span>
+                ) : (
+                  dot && <i className={`pip ${dot}`} />
                 )}
               </button>
             );
@@ -418,88 +417,222 @@ export function Header({
         </nav>
       )}
 
-      {!inSettings && (
-        // Not `relative`: the menu anchors to the header so it fits the narrow popover.
-        <div ref={menuRef} className="shrink-0">
-          <button
-            aria-label="All projects"
-            title="All projects"
-            aria-expanded={open}
-            className={`flex size-[26px] items-center justify-center rounded-md border border-dashed border-edge text-faint hover:border-muted hover:text-fg ${focusRing}`}
-            onClick={() => setOpen((o) => !o)}
+      <div ref={menuRef} className="contents">
+        <IconButton
+          icon="plus"
+          label="All projects"
+          onClick={(e) => setOpen((o) => (o ? null : at(e)))}
+        />
+        {open && (
+          <div
+            className="menu"
+            style={{
+              position: "fixed",
+              zIndex: 50,
+              top: open.y,
+              left: Math.max(4, Math.min(open.x, window.innerWidth - 264)),
+              width: 260,
+            }}
           >
-            <PlusIcon />
+            <h3 className="meta" style={{ padding: "6px 10px" }}>
+              All projects
+            </h3>
+            {offRail.length === 0 && (
+              <p className="hint" style={{ padding: "2px 10px 6px" }}>
+                {settings.repos.length === 0
+                  ? "No repositories yet"
+                  : "Every project is in the bar"}
+              </p>
+            )}
+            {offRail.map((r) => (
+              <div key={r.id} className="row" style={{ gap: 2 }}>
+                <button
+                  className="choice grow"
+                  title={r.path}
+                  onClick={() => {
+                    setOpen(null);
+                    onSwitchRepo(r.id);
+                  }}
+                >
+                  <Monogram repo={r} />
+                  <span className="ellipsis grow">{r.name}</span>
+                </button>
+                <button
+                  className="btn tight"
+                  aria-label={`Pin ${r.name} to the top bar`}
+                  onClick={() => togglePin(r.id)}
+                >
+                  Pin
+                </button>
+                <IconButton
+                  icon="x"
+                  className="sm"
+                  size={13}
+                  label={`Remove ${r.name}`}
+                  onClick={(e) => setRemoveTarget({ x: e.clientX, y: e.clientY, repo: r })}
+                />
+              </div>
+            ))}
+            <div className="menuLine" />
+            <button
+              className="choice"
+              onClick={() => {
+                setOpen(null);
+                onAddRepo();
+              }}
+            >
+              <Icon name="plus" size={15} />
+              <span className="ellipsis grow">Add repository…</span>
+            </button>
+            {rail.length > 1 && (
+              <p className="hint" style={{ padding: "4px 10px 6px" }}>
+                Drag projects in the bar to reorder · right-click to unpin or remove
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {activeRepo && branchLabel && (
+        <>
+          <div className="divider" />
+          <button
+            className="btn branch"
+            title={`Working branch · ${branchLabel}`}
+            onClick={onBranchMenu}
+          >
+            <Icon name="branch" size={15} />
+            <span className="name">{branchLabel}</span>
+            <Icon name="down" size={12} />
           </button>
-          {open && (
-            <div className="absolute top-full right-2 z-50 mt-1 w-64 max-w-[calc(100%-1rem)] rounded-md border border-edge bg-panel py-1 shadow-xl shadow-black/20">
-              <div className="px-3 pt-1 pb-0.5 text-[10px] tracking-wider text-faint uppercase">All projects</div>
-              {offRail.length === 0 && (
-                <div className="px-3 py-1.5 text-[11px] text-faint">
-                  {settings.repos.length === 0 ? "No repositories yet" : "Every project is in the bar"}
-                </div>
-              )}
-              {offRail.map((r) => (
-                <div key={r.id} className="flex items-center gap-0.5 pr-1.5 hover:bg-hover">
-                  <button
-                    className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 text-left"
-                    title={r.path}
-                    onClick={() => {
-                      setOpen(false);
-                      onSwitchRepo(r.id);
-                    }}
-                  >
-                    <Monogram repo={r} />
-                    <span className="min-w-0">
-                      <span className="block truncate text-[12px] text-fg">{r.name}</span>
-                      <span className="block truncate text-[10px] text-faint">{r.path}</span>
-                    </span>
-                  </button>
-                  <button
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] text-faint hover:bg-hover hover:text-fg ${focusRing}`}
-                    aria-label={`Pin ${r.name} to the top bar`}
-                    onClick={() => togglePin(r.id)}
-                  >
-                    Pin
-                  </button>
-                  <button
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] text-faint hover:bg-hover hover:text-del ${focusRing}`}
-                    aria-label={`Remove ${r.name}`}
-                    title="Remove from Branch Visualizer"
-                    onClick={(e) => setRemoveTarget({ x: e.clientX, y: e.clientY, repo: r })}
-                  >
-                    ✕
-                  </button>
-                </div>
-              ))}
-              <div className="my-1 border-t border-edge" />
-              <button
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-accent hover:bg-hover"
-                onClick={() => {
-                  setOpen(false);
-                  onAddRepo();
-                }}
-              >
-                <PlusIcon /> Add repository…
-              </button>
-              {rail.length > 1 && (
-                <div className="px-3 pt-0.5 pb-1 text-[10px] text-faint">
-                  Drag projects in the bar to reorder · right-click to unpin or remove
-                </div>
-              )}
-            </div>
+          {outgoing > 0 && (
+            <button
+              className="chip green wide"
+              title="Preview outgoing commits"
+              onClick={onCompareUpstream}
+            >
+              ↑{outgoing}
+            </button>
           )}
-        </div>
+        </>
       )}
 
-      <div data-tauri-drag-region="" className="h-full min-w-3 flex-1" />
+      <div data-tauri-drag-region="" className="grow self-stretch" />
 
+      {activeRepo &&
+        !inSettings &&
+        (searchOpen || commitSearch !== "" ? (
+          <label className="cmd">
+            <Icon name="search" size={15} />
+            <input
+              autoFocus
+              className="min-w-0 flex-1 bg-transparent text-[12px] text-fg outline-none placeholder:text-faint"
+              value={commitSearch}
+              onChange={(e) => onCommitSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") closeSearch();
+              }}
+              // Collapse back to the icon only when there's nothing to keep showing.
+              onBlur={() => {
+                if (commitSearch === "") setSearchOpen(false);
+              }}
+              placeholder="Message or hash…"
+              aria-label="Search commits"
+            />
+            {commitSearch !== "" && (
+              <button
+                aria-label="Clear search"
+                className="ib sm"
+                onMouseDown={(e) => e.preventDefault()} // keep focus in the input
+                onClick={closeSearch}
+              >
+                <Icon name="x" size={13} />
+              </button>
+            )}
+          </label>
+        ) : (
+          <IconButton icon="search" label="Search commits" onClick={() => setSearchOpen(true)} />
+        ))}
+      {activeRepo && (
+        <>
+          <IconButton
+            icon="fetch"
+            label="Fetch all remotes"
+            className={`wide ${sync.busy === "fetch" ? "animate-pulse" : ""}`}
+            disabled={sync.busy !== null}
+            onClick={sync.doFetch}
+          />
+          <IconButton
+            icon="pull"
+            label={`Pull${branchLabel ? ` into ${branchLabel}` : ""}`}
+            className={`wide ${sync.busy === "pull" ? "animate-pulse" : ""}`}
+            disabled={sync.busy !== null}
+            onClick={sync.doPull}
+          />
+          <IconButton
+            icon="push"
+            label={
+              sync.branch
+                ? `${sync.branch.upstream ? "Push" : "Publish"} ${sync.branch.name}`
+                : "Push"
+            }
+            className={`wide ${sync.busy === "push" ? "animate-pulse" : ""}`}
+            disabled={sync.busy !== null || !sync.branch}
+            onClick={sync.doPush}
+          />
+          <div className="divider wide" />
+        </>
+      )}
+      <IconButton
+        icon="reset"
+        label="Reset size & position"
+        className="wide"
+        onClick={onResetWindow}
+      />
       {inSettings && (
         <IconButton
+          icon="power"
           label="Quit Branch Visualizer"
           onClick={(e) => setQuitConfirm({ x: e.clientX, y: e.clientY })}
-        >
-          <PowerIcon />
-        </IconButton>
+        />
+      )}
+      <IconButton
+        icon="settings"
+        label="Settings"
+        className={`wide ${inSettings ? "on" : ""}`}
+        onClick={onToggleSettings}
+      />
+      <IconButton
+        icon="ellipsis"
+        label="More actions"
+        className="only-medium"
+        onClick={(e) => setMore(at(e))}
+      />
+
+      {more && (
+        <ContextMenu
+          x={more.x}
+          y={more.y}
+          onClose={() => setMore(null)}
+          items={[
+            ...(activeRepo
+              ? [
+                  { label: "Fetch all remotes", onClick: sync.doFetch },
+                  { label: "Pull", onClick: sync.doPull },
+                  ...(sync.branch
+                    ? [
+                        {
+                          label: `${sync.branch.upstream ? "Push" : "Publish"} ${sync.branch.name}`,
+                          onClick: sync.doPush,
+                        },
+                      ]
+                    : []),
+                ]
+              : []),
+            { label: "Reset size & position", divider: !!activeRepo, onClick: onResetWindow },
+            { label: inSettings ? "Close settings" : "Settings", onClick: onToggleSettings },
+          ]}
+        />
       )}
       {railMenu && (
         <ContextMenu
@@ -550,54 +683,98 @@ export function Header({
           onConfirm={() => quitApp()}
         />
       )}
-
-      {!inSettings && (
-        <>
-          {searchOpen ? (
-            <div className="flex h-7 w-72 min-w-0 shrink items-center gap-1.5 rounded border border-edge bg-panel2 px-2 text-faint focus-within:border-accent">
-              <SearchIcon />
-              <input
-                autoFocus
-                value={commitSearch}
-                onChange={(e) => onCommitSearch(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") closeSearch();
-                }}
-                // Collapse back to the icon only when there's nothing to keep showing.
-                onBlur={() => {
-                  if (commitSearch === "") setSearchOpen(false);
-                }}
-                placeholder="Message or hash…"
-                aria-label="Search commits"
-                className="min-w-0 flex-1 bg-transparent text-[12px] text-fg outline-none placeholder:text-faint"
-              />
-              {commitSearch !== "" && (
-                <button
-                  aria-label="Clear search"
-                  onMouseDown={(e) => e.preventDefault()} // keep focus in the input
-                  onClick={closeSearch}
-                  className="shrink-0 text-[11px] leading-none hover:text-fg"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-          ) : (
-            <IconButton label="Search commits" disabled={!activeRepo} onClick={() => setSearchOpen(true)}>
-              <SearchIcon />
-            </IconButton>
-          )}
-          <IconButton label="Fetch" disabled={!activeRepo || fetching} onClick={doFetch}>
-            <RefreshIcon spinning={fetching} />
-          </IconButton>
-          <IconButton label="Pull" disabled={!activeRepo || pulling} onClick={doPull}>
-            <PullIcon spinning={pulling} />
-          </IconButton>
-          <IconButton label="Settings" active={inSettings} onClick={onToggleSettings}>
-            <GearIcon />
-          </IconButton>
-        </>
-      )}
     </header>
+  );
+}
+
+/** Status bar: focused worktree, sync state, last fetch. */
+export function Footer({
+  path,
+  branchLabel,
+  onBranchMenu,
+  onWorktrees,
+  sync,
+  onSync,
+  onSettings,
+}: {
+  path: string | null;
+  branchLabel: string | null;
+  onBranchMenu: (e: MouseEvent<HTMLElement>) => void;
+  onWorktrees: () => void;
+  sync: Sync;
+  /** Ahead/behind clicked: compare with the upstream (push when unpublished). */
+  onSync: () => void;
+  onSettings: () => void;
+}) {
+  const text = syncText(sync.branch);
+  const b = sync.branch;
+  return (
+    <footer className="foot">
+      {path && (
+        <button
+          className="trail not-small"
+          title={`Focused worktree · ${path}`}
+          onClick={onWorktrees}
+        >
+          <Icon name="folder" size={13} />
+          <span className="name">{tildePath(path)}</span>
+        </button>
+      )}
+      {branchLabel && (
+        <button
+          className="trail only-small"
+          title={`Working branch · ${branchLabel}`}
+          onClick={onBranchMenu}
+        >
+          <Icon name="branch" size={13} />
+          <span className="name">{branchLabel}</span>
+        </button>
+      )}
+      {text && b && (
+        <button
+          className={`footsync ${b.upstream ? "green" : "sky"}`}
+          title={
+            b.upstream
+              ? `${b.ahead} to push, ${b.behind} to pull · ${b.upstream}`
+              : `Publish ${b.name} to origin`
+          }
+          onClick={b.upstream ? onSync : sync.doPush}
+        >
+          {text}
+        </button>
+      )}
+      <div className="grow" />
+      <button
+        disabled={sync.busy !== null}
+        title={
+          sync.fetchedAt
+            ? `Fetch all remotes · fetched ${relTime(Math.floor(sync.fetchedAt / 1000))} ago`
+            : "Fetch all remotes"
+        }
+        onClick={sync.doFetch}
+      >
+        <Icon name="fetch" size={12} />
+        {sync.busy === "fetch"
+          ? "Fetching…"
+          : sync.fetchedAt
+            ? (() => {
+                const t = relTime(Math.floor(sync.fetchedAt / 1000));
+                return (
+                  <>
+                    <span className="not-small">Fetched</span>
+                    {t === "now" ? "just now" : `${t} ago`}
+                  </>
+                );
+              })()
+            : "Fetch"}
+      </button>
+      <IconButton
+        icon="settings"
+        label="Settings"
+        className="only-small sm"
+        size={14}
+        onClick={onSettings}
+      />
+    </footer>
   );
 }

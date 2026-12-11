@@ -118,6 +118,7 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
 .blank h2 { color:var(--ink) }
 .blank svg { margin-bottom:3px }
 .blank .btn { margin-top:6px }
+.only-small,.only-medium { display:none }
 
 /* 1160 = 2 frame edges + 222 branches + 630 history + 306 inspector. */
 .sidebottom { display:flex; flex-direction:column; padding:9px; border-top:1px solid var(--line) }

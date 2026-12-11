@@ -10,6 +10,10 @@ import {
 export interface MenuItem {
   label: string;
   danger?: boolean;
+  /** Right-aligned hint, e.g. "current". */
+  meta?: string;
+  /** Draws a rule above the item. */
+  divider?: boolean;
   onClick: () => void;
 }
 
@@ -54,11 +58,7 @@ function Popup({
   const left = Math.max(4, Math.min(x, window.innerWidth - w - 4));
   const top = Math.max(4, Math.min(y, window.innerHeight - h - 4));
   return (
-    <div
-      ref={ref}
-      className="fixed z-50 rounded-md border border-edge bg-panel shadow-xl shadow-black/20"
-      style={{ left, top, width: w }}
-    >
+    <div ref={ref} className="menu" style={{ position: "fixed", zIndex: 50, left, top, width: w }}>
       {children}
     </div>
   );
@@ -76,23 +76,22 @@ export function ContextMenu({
   onClose: () => void;
 }) {
   return (
-    <Popup x={x} y={y} w={192} onClose={onClose}>
-      <div className="py-1">
-        {items.map((it) => (
+    <Popup x={x} y={y} w={232} onClose={onClose}>
+      {items.map((it) => (
+        <div key={it.label}>
+          {it.divider && <div className="menuLine" />}
           <button
-            key={it.label}
-            className={`block w-full px-3 py-1 text-left text-[12px] hover:bg-hover ${
-              it.danger ? "text-del" : "text-fg"
-            }`}
+            className={`choice ${it.danger ? "red" : ""}`}
             onClick={() => {
               onClose();
               it.onClick();
             }}
           >
-            {it.label}
+            <span className="ellipsis grow">{it.label}</span>
+            {it.meta && <span className="meta">{it.meta}</span>}
           </button>
-        ))}
-      </div>
+        </div>
+      ))}
     </Popup>
   );
 }
@@ -145,38 +144,33 @@ export function PromptPopover({
   };
 
   return (
-    <Popup x={x} y={y} w={236} onClose={onClose}>
-      <div className="p-2.5">
-        <div className="mb-2 text-[12px] font-medium">{title}</div>
+    <Popup x={x} y={y} w={260} onClose={onClose}>
+      <div className="form" style={{ padding: 9, gap: 10 }}>
+        <h3>{title}</h3>
         {withInput && (
           <input
             autoFocus
+            className="field"
             value={value}
             placeholder={placeholder}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") submit();
             }}
-            className="mb-2 w-full rounded border border-edge bg-surface px-2 py-1 text-[12px] text-fg outline-none placeholder:text-faint focus:border-accent"
           />
         )}
         {error && (
-          <div className="mb-2 text-[11px] whitespace-pre-wrap text-del select-text">
+          <p className="red small whitespace-pre-wrap select-text" role="alert">
             {error}
-          </div>
+          </p>
         )}
-        <div className="flex justify-end gap-1.5">
-          <button
-            className="rounded px-2 py-1 text-[11px] text-muted hover:bg-hover"
-            onClick={onClose}
-          >
+        <div className="actions">
+          <button className="btn" onClick={onClose}>
             Cancel
           </button>
           <button
             disabled={busy}
-            className={`rounded px-2 py-1 text-[11px] font-medium disabled:opacity-50 ${
-              danger ? "bg-del text-white hover:opacity-90" : "bg-accent text-accent-fg hover:opacity-90"
-            }`}
+            className={`btn ${danger ? "danger" : "primary"}`}
             onClick={submit}
           >
             {busy ? "Working…" : confirmLabel}
