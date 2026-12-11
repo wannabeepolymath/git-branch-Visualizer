@@ -210,7 +210,7 @@ export default function App() {
   }, [show]);
 
   // Theme: each visual identity is a full palette selected by `data-theme` on <html>.
-  const theme = normalizeTheme(settings?.theme ?? "midnight");
+  const theme = normalizeTheme(settings?.theme ?? "ink");
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);

@@ -73,19 +73,32 @@ export interface WorktreeInfo {
 }
 
 /** Visual identity. Each is a complete, self-contained look (see index.css). */
-export type ThemeName = "midnight" | "obsidian" | "onyx" | "carbon" | "terminal" | "paper";
+export type ThemeName = "ink" | "dusk" | "forest" | "ember" | "contrast" | "linen" | "frost";
 export const THEME_NAMES: ThemeName[] = [
-  "midnight",
-  "obsidian",
-  "onyx",
-  "carbon",
-  "terminal",
-  "paper",
+  "ink",
+  "dusk",
+  "forest",
+  "ember",
+  "contrast",
+  "linen",
+  "frost",
 ];
 
-/** Map any stored value (incl. legacy "system"/"light"/"dark"/"graphite") to a real theme. */
+// Themes from earlier versions, mapped to their nearest replacement.
+const RETIRED_THEMES: Record<string, ThemeName> = {
+  midnight: "ink",
+  obsidian: "ink",
+  onyx: "contrast",
+  carbon: "ember",
+  terminal: "forest",
+  paper: "linen",
+  light: "linen",
+};
+
+/** Map any stored value (incl. retired themes and "system"/"dark") to a real theme. */
 export function normalizeTheme(t: string): ThemeName {
-  return THEME_NAMES.includes(t as ThemeName) ? (t as ThemeName) : "midnight";
+  if (THEME_NAMES.includes(t as ThemeName)) return t as ThemeName;
+  return RETIRED_THEMES[t] ?? "ink";
 }
 
 /** How the window presents itself. Only offered on Linux (see SettingsView). */

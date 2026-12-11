@@ -34,32 +34,35 @@
 }
 
 /*
- * Palettes come from the design prototype (design/workspace/app.css, `.window`).
- * Each theme sets the prototype's tokens; the older names the Tailwind layer
- * uses (--fg, --edge, --panel2 …) are aliases below, so every component shares
- * one palette. Obsidian is the base: the other themes override only what differs.
+ * Seven themes, each a full palette selected by `data-theme` on <html>. Ink is
+ * the base (:root); the others override every colour token. Token roles:
+ * bg/panel/raised = surfaces back to front; hover/active = row states; line =
+ * hairlines; ctl = control borders; ink/muted/sub = text by emphasis; inverted =
+ * text on an ink fill; green/red/orange/sky/pink = status and accents; lane0-3 =
+ * graph lanes in order. Text tokens keep ≥4.5:1 contrast on bg.
  */
 :root {
-  --bg: #101113;
-  --panel: #161719;
-  --raised: #212225;
-  --hover: #242629;
-  --line: #2c2e31;
-  --ctl: #393c40;
-  --ink: #f1f2f3;
-  --muted: #b7babe;
-  --sub: #999ea6;
-  --active: #2a2d30;
-  --inverted: #101214;
-  --green: #73dcb0;
-  --red: #ff8e92;
-  --orange: #ebbb79;
-  --sky: #86bcff;
-  --pink: #ee9dbd;
-  --lane0: var(--green);
-  --lane1: var(--sky);
-  --lane2: var(--orange);
-  --lane3: var(--pink);
+  /* Ink: blue-black, crisp cool accents. */
+  --bg: #0b0d12;
+  --panel: #10131a;
+  --raised: #171b25;
+  --hover: #191e29;
+  --line: #222837;
+  --ctl: #343c50;
+  --ink: #e8ecf4;
+  --muted: #a3acbf;
+  --sub: #7f8aa3;
+  --active: #1e2433;
+  --inverted: #0b0d12;
+  --green: #5ee0b5;
+  --red: #ff7a90;
+  --orange: #ffb86b;
+  --sky: #7aa2ff;
+  --pink: #c792ea;
+  --lane0: var(--sky);
+  --lane1: var(--green);
+  --lane2: var(--pink);
+  --lane3: var(--orange);
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --mono: "SFMono-Regular", ui-monospace, Menlo, Consolas, "Liberation Mono", monospace;
   --app-font: var(--sans);
@@ -94,73 +97,150 @@
   --radius-xl: 10px;
 }
 
-:root[data-theme="midnight"] {
-  --bg: #0e1016;
-  --panel: #141721;
-  --raised: #1d2130;
-  --line: #2d3143;
-  --ctl: #40475c;
-  --active: #282e3e;
-  --hover: #202534;
-  --sky: #a9beff;
+/* Dusk: plum dark, lavender and rose. */
+:root[data-theme="dusk"] {
+  --bg: #121019;
+  --panel: #181522;
+  --raised: #211d2e;
+  --hover: #241f33;
+  --line: #2d283d;
+  --ctl: #433c59;
+  --ink: #eeeaf7;
+  --muted: #b4abc9;
+  --sub: #8e85a6;
+  --active: #2a2440;
+  --inverted: #121019;
+  --green: #8fe0b9;
+  --red: #ff8fa3;
+  --orange: #f5c07a;
+  --sky: #a9b4ff;
+  --pink: #f0a6d8;
+  --lane0: var(--pink);
+  --lane1: var(--sky);
+  --lane2: var(--green);
+  --lane3: var(--orange);
 }
 
-:root[data-theme="carbon"] {
-  --bg: #100f0d;
-  --panel: #171511;
-  --raised: #26231d;
-  --line: #353029;
-  --ctl: #484137;
-  --green: #c1da8a;
-  --sky: #f3c270;
-  --orange: #f6a27c;
-  --active: #332e23;
-  --hover: #27241d;
+/* Forest: green-black, moss and lichen. */
+:root[data-theme="forest"] {
+  --bg: #0d1210;
+  --panel: #121916;
+  --raised: #19221e;
+  --hover: #1c2621;
+  --line: #24302a;
+  --ctl: #35463d;
+  --ink: #e6efe9;
+  --muted: #a7b8ae;
+  --sub: #82968a;
+  --active: #1f2c26;
+  --inverted: #0d1210;
+  --green: #7fdca4;
+  --red: #f28b82;
+  --orange: #e6c07b;
+  --sky: #8cc8e8;
+  --pink: #d7a6d1;
+  --lane0: var(--green);
+  --lane1: var(--orange);
+  --lane2: var(--sky);
+  --lane3: var(--pink);
 }
 
-:root[data-theme="onyx"] {
-  --bg: #050608;
-  --panel: #0d1114;
-  --raised: #161d22;
-  --line: #212a31;
-  --ctl: #333e46;
-  --green: #58ded8;
-  --sky: #80bcfb;
-  --active: #162934;
-  --hover: #111f26;
+/* Ember: warm charcoal, copper and gold. */
+:root[data-theme="ember"] {
+  --bg: #13100e;
+  --panel: #1a1613;
+  --raised: #241e1a;
+  --hover: #28211c;
+  --line: #332a24;
+  --ctl: #4a3d33;
+  --ink: #f3e9df;
+  --muted: #c2b2a3;
+  --sub: #998878;
+  --active: #2e251f;
+  --inverted: #13100e;
+  --green: #a8c98a;
+  --red: #f08a73;
+  --orange: #f0a35e;
+  --sky: #e8c37a;
+  --pink: #d99aa6;
+  --lane0: var(--orange);
+  --lane1: var(--green);
+  --lane2: var(--pink);
+  --lane3: var(--sky);
 }
 
-:root[data-theme="terminal"] {
-  --bg: #080d0a;
-  --panel: #0e1410;
-  --raised: #18241c;
-  --line: #24332a;
-  --ctl: #354d40;
-  --active: #203329;
-  --hover: #19261e;
-  --green: #72ef99;
-  --sky: #69d6de;
-  --app-font: var(--mono);
+/* Contrast: true black, white text, vivid accents. For OLED and bright rooms. */
+:root[data-theme="contrast"] {
+  --bg: #000;
+  --panel: #0a0a0a;
+  --raised: #161616;
+  --hover: #1a1a1a;
+  --line: #2a2a2a;
+  --ctl: #4a4a4a;
+  --ink: #fff;
+  --muted: #d0d0d0;
+  --sub: #a6a6a6;
+  --active: #242424;
+  --inverted: #000;
+  --green: #4ff0a0;
+  --red: #ff6b6b;
+  --orange: #ffc247;
+  --sky: #5cb8ff;
+  --pink: #ff7ad9;
+  --lane0: var(--sky);
+  --lane1: var(--orange);
+  --lane2: var(--green);
+  --lane3: var(--pink);
 }
 
-:root[data-theme="paper"] {
+/* Linen: warm off-white, ink-dark accents. */
+:root[data-theme="linen"] {
   color-scheme: light;
-  --bg: #fff;
-  --panel: #f7f8f8;
-  --raised: #edeff0;
-  --hover: #eef1f1;
-  --line: #e2e5e6;
-  --ctl: #cdd1d3;
-  --ink: #162323;
-  --inverted: white;
-  --muted: #4d575b;
-  --sub: #60696e;
-  --active: #e7ebeb;
-  --green: #007458;
-  --red: #b93141;
-  --orange: #955808;
-  --sky: #1d64a5;
-  --pink: #aa4277;
+  --bg: #fbfaf7;
+  --panel: #f4f2ed;
+  --raised: #ebe8e1;
+  --hover: #efece6;
+  --line: #e2ded5;
+  --ctl: #cbc6bb;
+  --ink: #1d1b17;
+  --muted: #57524a;
+  --sub: #6f695f;
+  --active: #e6e2d9;
+  --inverted: #fbfaf7;
+  --green: #1f7a52;
+  --red: #b83a3a;
+  --orange: #9a5b12;
+  --sky: #2a5fa8;
+  --pink: #a4407a;
+  --lane0: var(--sky);
+  --lane1: var(--green);
+  --lane2: var(--orange);
+  --lane3: var(--pink);
+}
+
+/* Frost: cool blue-white, crisp blues. */
+:root[data-theme="frost"] {
+  color-scheme: light;
+  --bg: #f7f9fc;
+  --panel: #eff3f8;
+  --raised: #e4eaf2;
+  --hover: #e9eef5;
+  --line: #dae1ea;
+  --ctl: #c2ccd8;
+  --ink: #121a26;
+  --muted: #485569;
+  --sub: #5f6c80;
+  --active: #dfe6f0;
+  --inverted: #f7f9fc;
+  --green: #0f7b5f;
+  --red: #c03449;
+  --orange: #a35a00;
+  --sky: #1f5fbf;
+  --pink: #a23f86;
+  --lane0: var(--sky);
+  --lane1: var(--pink);
+  --lane2: var(--green);
+  --lane3: var(--orange);
 }
 
 html,
@@ -189,10 +269,6 @@ body {
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.09px;
   color: var(--fg);
-}
-
-:root[data-theme="terminal"] body {
-  font-size: 12px;
 }
 
 #root {

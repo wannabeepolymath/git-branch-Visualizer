@@ -1,5 +1,5 @@
 // Dev-only stand-in for the Tauri backend, so the UI can be opened in a plain
-// browser (vite dev, http://localhost:1420/?theme=paper) and screenshotted
+// browser (vite dev, http://localhost:1420/?theme=linen) and screenshotted
 // against the design prototype. main.tsx loads it only in dev and only when the
 // page isn't running inside Tauri; production builds drop it.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -109,7 +109,7 @@ let settings: Settings = {
   activeRepoId: "bv",
   shortcut: "Alt+Shift+G",
   launchAtLogin: false,
-  theme: params.get("theme") ?? "obsidian",
+  theme: params.get("theme") ?? "ink",
   commitsPerPage: 200,
   showRemoteBranches: true,
   confirmActions: false,

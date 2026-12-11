@@ -21,13 +21,17 @@ const MODIFIER_KEYS = new Set(["Control", "Alt", "Shift", "Meta"]);
 
 // Name + one-line blurb + a few representative colors (panel, edge, accent, lane)
 // for each theme's picker card. Kept in sync with the palettes in index.css.
-const THEME_META: Record<ThemeName, { label: string; blurb: string; swatch: [string, string, string, string] }> = {
-  midnight: { label: "Midnight", blurb: "Indigo-tinted dark", swatch: ["#12141b", "#23262f", "#8b8cf6", "#48b4c4"] },
-  obsidian: { label: "Obsidian", blurb: "True black, neutral", swatch: ["#0a0a0b", "#242429", "#e6e6ea", "#8a8a92"] },
-  onyx: { label: "Onyx", blurb: "Black, cool cyan", swatch: ["#07090c", "#1b232a", "#22d3ee", "#7fe9f5"] },
-  carbon: { label: "Carbon", blurb: "Black, warm amber", swatch: ["#0b0a08", "#272320", "#fbbf24", "#f4cf6b"] },
-  terminal: { label: "Terminal", blurb: "Dark, mono", swatch: ["#0a0f0c", "#17271c", "#4ade80", "#22d3ee"] },
-  paper: { label: "Paper", blurb: "Light, roomy", swatch: ["#ffffff", "#e4e8e7", "#0f8a72", "#4f46e5"] },
+const THEME_META: Record<
+  ThemeName,
+  { label: string; blurb: string; swatch: [string, string, string, string] }
+> = {
+  ink: { label: "Ink", blurb: "Blue-black, cool", swatch: ["#0b0d12", "#7aa2ff", "#5ee0b5", "#c792ea"] },
+  dusk: { label: "Dusk", blurb: "Plum, lavender", swatch: ["#121019", "#f0a6d8", "#a9b4ff", "#8fe0b9"] },
+  forest: { label: "Forest", blurb: "Green-black, moss", swatch: ["#0d1210", "#7fdca4", "#e6c07b", "#8cc8e8"] },
+  ember: { label: "Ember", blurb: "Charcoal, copper", swatch: ["#13100e", "#f0a35e", "#e8c37a", "#a8c98a"] },
+  contrast: { label: "Contrast", blurb: "True black, vivid", swatch: ["#000000", "#5cb8ff", "#ffc247", "#4ff0a0"] },
+  linen: { label: "Linen", blurb: "Warm light", swatch: ["#fbfaf7", "#2a5fa8", "#1f7a52", "#9a5b12"] },
+  frost: { label: "Frost", blurb: "Cool light", swatch: ["#f7f9fc", "#1f5fbf", "#a23f86", "#0f7b5f"] },
 };
 
 /** Tauri global-shortcut plugin format: modifiers joined by "+", then the key. */

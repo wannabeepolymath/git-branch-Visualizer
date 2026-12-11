@@ -7,7 +7,6 @@
  */
 @layer base {
   .window { height:100vh; width:100vw; overflow:hidden; position:relative; isolation:isolate; container:app / inline-size; background:var(--bg); color:var(--ink); font:13px/1.45 var(--app-font); font-variant-numeric:tabular-nums; letter-spacing:-.09px; user-select:none }
-  :root[data-theme="terminal"] .window { font-size:12px }
   .window :is(h1,h2,h3,p,pre) { margin:0 }
   .window :is(button,input,select,textarea) { font:inherit; color:inherit; letter-spacing:inherit }
   .window button { display:inline-flex; flex:none; align-items:center; justify-content:center; gap:7px; padding:0; border:0; border-radius:6px; background:none; cursor:pointer; white-space:nowrap; transition:color .12s, background-color .12s }
