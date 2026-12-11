@@ -262,10 +262,9 @@ export const CommitGraph = memo(function CommitGraph({
   // when this changes (every row), not on every scroll event.
   const [scrollRow, setScrollRow] = useState(0);
   const [viewH, setViewH] = useState(400);
-  // Inspected commit. Wide layouts show it beside the graph; the popover swaps the
-  // graph for it only after a click (`narrowOpen`), so the default pick stays hidden.
+  // Inspected commit, null until the user clicks one. Wide layouts show it beside
+  // the graph; the popover swaps the graph for it (`narrowOpen`).
   const [picked, setPicked] = useState<string | null>(null);
-  const [closed, setClosed] = useState(false);
   const [narrowOpen, setNarrowOpen] = useState(false);
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; commit: CommitInfo } | null>(null);
@@ -301,7 +300,6 @@ export const CommitGraph = memo(function CommitGraph({
     setDone(false);
     setLoading(true);
     setPicked(null);
-    setClosed(false);
     setNarrowOpen(false);
     setScrollRow(0);
     containerRef.current?.scrollTo(0, 0);
@@ -364,11 +362,8 @@ export const CommitGraph = memo(function CommitGraph({
     return () => ro.disconnect();
   }, []);
 
-  // The inspected commit: the user's pick, else the newest (the prototype opens on
-  // the tip). A pick that a refresh dropped falls back to the tip too.
-  const selHash =
-    (picked && commits.some((c) => c.hash === picked) ? picked : commits[0]?.hash) ?? null;
-  const shown = selHash !== null && !closed ? selHash : null;
+  // The user's pick; one a refresh dropped closes the inspector.
+  const shown = picked && commits.some((c) => c.hash === picked) ? picked : null;
   useEffect(() => {
     if (!shown) return setDetail(null);
     let live = true;
@@ -442,8 +437,7 @@ export const CommitGraph = memo(function CommitGraph({
   // it full-size in the popover.
   const pick = (c: CommitInfo) => {
     const wide = (containerRef.current?.closest(".window")?.clientWidth ?? 0) > 780;
-    setClosed(wide && c.hash === shown);
-    setPicked(c.hash);
+    setPicked(wide && c.hash === shown ? null : c.hash);
     setNarrowOpen(true);
   };
 
@@ -586,7 +580,7 @@ export const CommitGraph = memo(function CommitGraph({
           detail={detail?.hash === shown ? detail : null}
           onBack={() => setNarrowOpen(false)}
           onClose={() => {
-            setClosed(true);
+            setPicked(null);
             setNarrowOpen(false);
           }}
           onMenu={(e) => {
