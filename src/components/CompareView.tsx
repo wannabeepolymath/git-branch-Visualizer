@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   compareRefs,
   diffRangeFile,
@@ -7,7 +7,8 @@ import {
   type Comparison,
 } from "../lib/ipc";
 import { relTime } from "../lib/relTime";
-import { DiffView, FileRow } from "./diff";
+import { DiffView, FileRow, Stat, statusColor } from "./diff";
+import { Icon } from "./Icon";
 
 const ROW_PAGE = 300;
 
@@ -17,30 +18,58 @@ export function defaultBase(branches: BranchInfo[]): string {
   return local.find((n) => n === "main") ?? local.find((n) => n === "master") ?? local[0] ?? "HEAD";
 }
 
-function CommitRow({ c, onCopy }: { c: CommitInfo; onCopy: (hash: string) => void }) {
+export const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+function LogRow({ c, onCopy }: { c: CommitInfo; onCopy: (hash: string) => void }) {
   return (
-    <div className="flex h-6 items-center gap-2 text-[12px]">
-      <span className="min-w-0 flex-1 truncate" title={c.subject}>
+    <button
+      className="logrow"
+      title={`${c.subject}\nClick to copy the hash`}
+      onClick={() => onCopy(c.hash)}
+    >
+      <Icon name="commit" size={16} className="meta" />
+      <span className="grow ellipsis">
         {c.subject}
+        <span className="meta block">{relTime(c.timestamp)} ago</span>
       </span>
-      <button
-        title="Copy full hash"
-        onClick={() => onCopy(c.hash)}
-        className="shrink-0 rounded-sm font-mono text-[10px] text-faint hover:bg-hover hover:text-fg"
-      >
-        {c.hash.slice(0, 7)}
-      </button>
-      <span className="w-[26px] shrink-0 text-right text-[10px] text-faint tabular-nums">
-        {relTime(c.timestamp)}
-      </span>
-    </div>
+      <code className="meta not-small">{c.hash.slice(0, 7)}</code>
+      <Icon name="copy" size={14} className="meta" />
+    </button>
+  );
+}
+
+/** A square "viewed" checkbox (Reviews). With a label it's the diff header's version. */
+function ViewBox({
+  on,
+  path,
+  label,
+  onToggle,
+}: {
+  on: boolean;
+  path: string;
+  label?: string;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      role="checkbox"
+      aria-checked={on}
+      title={`Viewed · ${path}`}
+      className={`viewbox ${label ? "btn bordered" : ""}`}
+      onClick={onToggle}
+    >
+      <i className="box">
+        <Icon name="check" size={11} />
+      </i>
+      {label}
+    </button>
   );
 }
 
 /**
- * What `head` adds on top of `base`: summary, changed files (each expandable to
- * its diff) and the commits on either side. Shared by Compare and Reviews.
- * `extra` renders under the summary line (Reviews puts its actions there).
+ * What `head` adds on top of `base`: changed files beside the selected file's diff,
+ * and the commits on either side. Shared by Compare and Reviews. `extra` renders
+ * above the tabs (Reviews puts its actions there).
  */
 export function ComparisonBody({
   repoId,
@@ -67,18 +96,15 @@ export function ComparisonBody({
   const [data, setData] = useState<{ key: string; c: Comparison } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"files" | "commits">("files");
-  const [openDiff, setOpenDiff] = useState<string | null>(null);
-  const [diffText, setDiffText] = useState<string | null>(null);
+  const [sel, setSel] = useState(0);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [diff, setDiff] = useState<{ key: string; text: string | null } | null>(null);
   const [rowCap, setRowCap] = useState(ROW_PAGE);
   const key = `${repoId}\n${base}\n${head}`;
-  const keyRef = useRef(key);
-  keyRef.current = key;
-  const openRef = useRef<string | null>(null);
-  openRef.current = openDiff ? `${key}\n${openDiff}` : null;
 
   useEffect(() => {
-    setOpenDiff(null);
-    setDiffText(null);
+    setSel(0);
+    setDetailOpen(false);
     setRowCap(ROW_PAGE);
     setError(null);
   }, [key]);
@@ -101,159 +127,256 @@ export function ComparisonBody({
     };
   }, [key, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const toggleDiff = (path: string) => {
-    if (openDiff === path) {
-      setOpenDiff(null);
-      setDiffText(null);
-      return;
-    }
-    setOpenDiff(path);
-    setDiffText(null);
-    const want = `${key}\n${path}`;
-    diffRangeFile(repoId, base, head, path)
-      .then((t) => {
-        if (openRef.current === want) setDiffText(t);
-      })
-      .catch((e: unknown) => onToast(String(e)));
-  };
+  const c = data?.key === key ? data.c : null;
+  const files = c?.files ?? [];
+  const idx = Math.min(sel, Math.max(files.length - 1, 0));
+  const f = files[idx];
+  const diffKey = f ? `${key}\n${f.path}` : null;
 
-  const copy = (hash: string) => {
-    void navigator.clipboard.writeText(hash);
-    onToast("Hash copied");
+  // The selected file's diff, refetched on refresh (the refs may have moved).
+  useEffect(() => {
+    if (!f || !diffKey) return;
+    let live = true;
+    setDiff((d) => (d?.key === diffKey ? d : { key: diffKey, text: null }));
+    diffRangeFile(repoId, base, head, f.path)
+      .then((text) => {
+        if (live) setDiff({ key: diffKey, text });
+      })
+      .catch((e: unknown) => {
+        if (live) onToast(String(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [diffKey, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Escape returns the popover from a diff to the file list.
+  useEffect(() => {
+    if (!detailOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDetailOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [detailOpen]);
+
+  const copy = (text: string, ok: string) => {
+    void navigator.clipboard.writeText(text);
+    onToast(ok);
   };
 
   if (error) {
     return (
-      <div className="m-3 rounded border border-del/30 bg-del/10 px-2 py-1.5 text-[11px] break-words whitespace-pre-wrap text-del">
-        {error}
+      <div className="opbanner" role="alert">
+        <p className="red break-words whitespace-pre-wrap select-text">{error}</p>
       </div>
     );
   }
-  const c = data?.key === key ? data.c : null;
-  if (!c) return <div className="py-6 text-center text-[12px] text-faint">Comparing…</div>;
+  if (!c) return <div className="blank grow">Comparing…</div>;
 
-  const adds = c.files.reduce((n, f) => n + (f.additions ?? 0), 0);
-  const dels = c.files.reduce((n, f) => n + (f.deletions ?? 0), 0);
-  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
-  const tabBtn = (id: "files" | "commits", label: string, n: number) => (
-    <button
-      onClick={() => setTab(id)}
-      className={`-mb-px flex items-center gap-1 border-b-2 text-[11px] font-medium ${
-        tab === id ? "border-accent text-fg" : "border-transparent text-faint hover:text-muted"
-      }`}
-    >
-      {label}
-      <span className="text-faint tabular-nums">{n}</span>
-    </button>
-  );
+  const adds = files.reduce((n, x) => n + (x.additions ?? 0), 0);
+  const dels = files.reduce((n, x) => n + (x.deletions ?? 0), 0);
+  const seen = viewed ? files.filter((x) => viewed.has(x.path)).length : 0;
+  const todo = viewed ? files.findIndex((x) => !viewed.has(x.path)) : -1;
+  const open = (i: number) => {
+    setSel(i);
+    setDetailOpen(true);
+  };
   const capped = (total: number, shown: number) =>
     total > shown && (
-      <div className="py-1 text-[10px] text-faint">
+      <p className="hint" style={{ padding: "8px 6px" }}>
         Showing the newest {shown} of {total}
-      </div>
+      </p>
     );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 px-3 pt-2 text-[11px] text-muted">
-        <span className="text-fg">{plural(c.aheadTotal, "commit")}</span> ahead
-        <span className="mx-1 text-faint">·</span>
-        {c.behindTotal} behind
-        <span className="mx-1 text-faint">·</span>
-        {plural(c.files.length, "file")}
-        {c.files.length > 0 && (
-          <>
-            <span className="ml-1.5 text-add">+{adds}</span>
-            <span className="ml-1 text-del">−{dels}</span>
-          </>
-        )}
-      </div>
+    <div className={`stack grow ${detailOpen ? "detail-open" : ""}`}>
       {extra?.(c)}
-      <div className="flex h-7 shrink-0 items-stretch gap-3 border-b border-edge px-3">
-        {tabBtn("files", "Files", c.files.length)}
-        {tabBtn("commits", "Commits", c.aheadTotal + c.behindTotal)}
+      <div className="tabs tabline">
+        {(["files", "commits"] as const).map((t) => (
+          <button
+            key={t}
+            className="route"
+            aria-current={tab === t ? "page" : undefined}
+            onClick={() => {
+              setTab(t);
+              setDetailOpen(false);
+            }}
+          >
+            {t === "files" ? "Files" : "Commits"}
+            <span className="count">
+              {t === "files" ? files.length : c.aheadTotal + c.behindTotal}
+            </span>
+          </button>
+        ))}
+        <div className="grow" />
+        {c.behindTotal > 0 && (
+          <span
+            className="meta not-small"
+            title={`${base} has ${plural(c.behindTotal, "commit")} that ${head} lacks`}
+          >
+            {c.behindTotal} behind
+          </span>
+        )}
+        {files.length > 0 && <Stat add={adds} del={dels} />}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-1.5">
-        {tab === "files" ? (
-          c.files.length === 0 ? (
-            <div className="py-6 text-center text-[12px] text-faint">
-              {c.aheadTotal === 0 ? emptyLabel : "No file changes"}
-            </div>
-          ) : (
-            <>
-              {c.files.slice(0, rowCap).map((f) => (
-                <div key={f.path}>
-                  <FileRow
-                    f={f}
-                    onToggleDiff={() => toggleDiff(f.path)}
-                    actionsVisible
-                    actions={
-                      <>
-                        {viewed && (
-                          <input
-                            type="checkbox"
-                            title="Viewed"
-                            aria-label={`Viewed ${f.path}`}
-                            checked={viewed.has(f.path)}
-                            onChange={() => onToggleViewed?.(f.path)}
-                            className="size-3 accent-[var(--accent)]"
-                          />
-                        )}
-                        <span className="font-mono text-[10px] tabular-nums">
-                          {f.additions === null ? (
-                            <span className="text-faint">bin</span>
-                          ) : (
-                            <>
-                              <span className="text-add">+{f.additions}</span>{" "}
-                              <span className="text-del">−{f.deletions}</span>
-                            </>
-                          )}
-                        </span>
-                      </>
-                    }
-                  />
-                  {openDiff === f.path && <DiffView text={diffText} />}
-                </div>
-              ))}
-              {c.files.length > rowCap && (
-                <button
-                  className="py-0.5 text-[10px] text-faint hover:text-fg"
-                  onClick={() => setRowCap((n) => n + ROW_PAGE)}
-                >
-                  Show more ({c.files.length - rowCap} hidden)
-                </button>
-              )}
-            </>
-          )
-        ) : c.aheadTotal + c.behindTotal === 0 ? (
-          <div className="py-6 text-center text-[12px] text-faint">{emptyLabel}</div>
+      {tab === "commits" ? (
+        c.aheadTotal + c.behindTotal === 0 ? (
+          <div className="blank grow">
+            <Icon name="compare" size={26} />
+            <h2>No new commits</h2>
+            <p>{emptyLabel}</p>
+          </div>
         ) : (
-          <>
+          <div className="scroll loglist">
             {c.aheadTotal > 0 && (
               <>
-                <div className="mt-1 mb-0.5 text-[10px] font-semibold tracking-wide text-faint uppercase">
+                <h3 className="meta" style={{ padding: "12px 6px 2px" }}>
                   Only on {head}
-                </div>
+                </h3>
                 {c.ahead.map((x) => (
-                  <CommitRow key={x.hash} c={x} onCopy={copy} />
+                  <LogRow key={x.hash} c={x} onCopy={(h) => copy(h, "Hash copied")} />
                 ))}
                 {capped(c.aheadTotal, c.ahead.length)}
               </>
             )}
             {c.behindTotal > 0 && (
               <>
-                <div className="mt-3 mb-0.5 text-[10px] font-semibold tracking-wide text-faint uppercase">
+                <h3 className="meta" style={{ padding: "16px 6px 2px" }}>
                   Only on {base}
-                </div>
+                </h3>
                 {c.behind.map((x) => (
-                  <CommitRow key={x.hash} c={x} onCopy={copy} />
+                  <LogRow key={x.hash} c={x} onCopy={(h) => copy(h, "Hash copied")} />
                 ))}
                 {capped(c.behindTotal, c.behind.length)}
               </>
             )}
-          </>
-        )}
-      </div>
+          </div>
+        )
+      ) : files.length === 0 ? (
+        <div className="blank grow">
+          <Icon name="compare" size={26} />
+          <h2>{c.aheadTotal === 0 ? "No new commits" : "No file changes"}</h2>
+          <p>{c.aheadTotal === 0 ? emptyLabel : `${head}'s commits change no files.`}</p>
+        </div>
+      ) : (
+        <div className="splitview grow">
+          <aside className="side fileside">
+            <div className="bar slim">
+              <h3 className="grow">Changed files</h3>
+              {viewed && (
+                <span className="meta">
+                  {seen}/{files.length} viewed
+                </span>
+              )}
+            </div>
+            <div className="scroll padlist">
+              {files.slice(0, rowCap).map((x, i) => (
+                <FileRow
+                  key={x.path}
+                  f={x}
+                  selected={i === idx}
+                  stat={<Stat add={x.additions} del={x.deletions} />}
+                  onToggleDiff={() => open(i)}
+                  actionsVisible
+                  actions={
+                    viewed && (
+                      <ViewBox
+                        on={viewed.has(x.path)}
+                        path={x.path}
+                        onToggle={() => onToggleViewed?.(x.path)}
+                      />
+                    )
+                  }
+                />
+              ))}
+              {files.length > rowCap && (
+                <button className="btn tight" onClick={() => setRowCap((n) => n + ROW_PAGE)}>
+                  Show more ({files.length - rowCap} hidden)
+                </button>
+              )}
+            </div>
+            <div className="row pad topline sidecta">
+              {!viewed ? (
+                <span className="grow meta ellipsis">
+                  {base}...{head}
+                </span>
+              ) : todo < 0 ? (
+                <span className="grow row meta">
+                  <Icon name="check" size={14} />
+                  All files viewed
+                </span>
+              ) : (
+                <button className="btn primary grow" onClick={() => open(todo)}>
+                  <Icon name="eye" size={14} />
+                  {seen ? "Next unviewed file" : "Review files"}
+                </button>
+              )}
+              <button
+                className="ib bordered"
+                title={`Copy comparison · ${base}...${head}`}
+                onClick={() => copy(`${base}...${head}`, "Comparison copied")}
+              >
+                <Icon name="copy" size={16} />
+              </button>
+            </div>
+          </aside>
+          {f && (
+            <section className="stack grow diff" data-sub="diff">
+              <div className="bar filebar">
+                <button
+                  className="ib sm only-small"
+                  title="Show files"
+                  onClick={() => setDetailOpen(false)}
+                >
+                  <Icon name="back" size={15} />
+                </button>
+                <span className={`fstatus ${statusColor(f.status)}`}>{f.status.charAt(0)}</span>
+                <strong className="ellipsis grow" title={f.path}>
+                  {f.path}
+                </strong>
+                <Stat add={f.additions} del={f.deletions} />
+                {viewed && (
+                  <ViewBox
+                    on={viewed.has(f.path)}
+                    path={f.path}
+                    label="Viewed"
+                    onToggle={() => onToggleViewed?.(f.path)}
+                  />
+                )}
+              </div>
+              <div className="scroll diffscroll">
+                <DiffView text={diff?.key === diffKey ? diff.text : null} />
+              </div>
+              <div className="bar slim topline">
+                <button
+                  className="ib sm"
+                  title="Previous file"
+                  onClick={() => setSel((idx || files.length) - 1)}
+                >
+                  <Icon name="left" size={15} />
+                </button>
+                <span className="meta">
+                  {idx + 1} of {files.length}
+                </span>
+                <button
+                  className="ib sm"
+                  title="Next file"
+                  onClick={() => setSel((idx + 1) % files.length)}
+                >
+                  <Icon name="right" size={15} />
+                </button>
+                <div className="grow" />
+                {viewed && (
+                  <span className="meta">
+                    {seen}/{files.length} viewed
+                  </span>
+                )}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -261,10 +384,12 @@ export function ComparisonBody({
 /** Editable ref field: suggestions from the branch list, applied on Enter or blur. */
 function RefInput({
   value,
+  hint,
   label,
   onCommit,
 }: {
   value: string;
+  hint: string;
   label: string;
   onCommit: (v: string) => void;
 }) {
@@ -276,23 +401,27 @@ function RefInput({
     else setDraft(value);
   };
   return (
-    <input
-      value={draft}
-      list="bv-refs"
-      aria-label={label}
-      title={label}
-      spellCheck={false}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={apply}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
-        if (e.key === "Escape") {
-          setDraft(value);
-          e.currentTarget.blur();
-        }
-      }}
-      className="h-6 min-w-0 flex-1 rounded border border-edge bg-surface px-1.5 font-mono text-[11px] text-fg outline-none focus:border-accent"
-    />
+    <label className="ctrl endpoint" title={`${label} · ${value}`}>
+      <Icon name="branch" size={14} />
+      <span className="hint">{hint}</span>
+      <input
+        value={draft}
+        list="bv-refs"
+        aria-label={label}
+        spellCheck={false}
+        size={Math.max(4, Math.min(draft.length, 28))}
+        onChange={(e) => setDraft(e.target.value)}
+        onFocus={(e) => e.currentTarget.select()}
+        onBlur={apply}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") {
+            setDraft(value);
+            e.currentTarget.blur();
+          }
+        }}
+      />
+    </label>
   );
 }
 
@@ -318,20 +447,31 @@ export function CompareView({
   onToast: (msg: string) => void;
 }) {
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-edge px-3">
-        <RefInput value={base} label="Base (merge into)" onCommit={(v) => onChange(v, head)} />
-        <span className="shrink-0 text-[12px] text-faint" title="head merges into base">
-          ←
+    <div className="stack grow comparewrap">
+      <div className="bar comparehead">
+        <h1 className="not-small">Compare</h1>
+        <RefInput
+          value={base}
+          hint="base"
+          label="Base (merge into)"
+          onCommit={(v) => onChange(v, head)}
+        />
+        <span className="dir" title="head merges into base">
+          <Icon name="back" size={14} />
         </span>
-        <RefInput value={head} label="Head (compare)" onCommit={(v) => onChange(base, v)} />
+        <RefInput
+          value={head}
+          hint="head"
+          label="Head (compare)"
+          onCommit={(v) => onChange(base, v)}
+        />
         <button
+          className="btn tight swapbtn"
           title="Swap base and head"
-          aria-label="Swap base and head"
           onClick={() => onChange(head, base)}
-          className="shrink-0 rounded px-1.5 text-[12px] text-faint hover:bg-hover hover:text-fg"
         >
-          ⇄
+          <Icon name="swap" size={14} />
+          <span className="not-small">Swap</span>
         </button>
         <datalist id="bv-refs">
           {branches.map((b) => (
@@ -340,7 +480,11 @@ export function CompareView({
         </datalist>
       </div>
       {base === head ? (
-        <div className="py-6 text-center text-[12px] text-faint">Pick two different refs</div>
+        <div className="blank grow">
+          <Icon name="compare" size={26} />
+          <h2>Pick two different refs</h2>
+          <p>Choose a base and a head to see what the head adds.</p>
+        </div>
       ) : (
         <ComparisonBody
           repoId={repoId}
@@ -348,7 +492,7 @@ export function CompareView({
           head={head}
           refreshKey={refreshKey}
           onToast={onToast}
-          emptyLabel={`${head} has nothing that ${base} lacks`}
+          emptyLabel={`${head} has nothing that ${base} lacks.`}
         />
       )}
     </div>

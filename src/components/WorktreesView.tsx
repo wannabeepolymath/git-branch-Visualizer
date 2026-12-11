@@ -13,6 +13,9 @@ import {
   type WorktreeInfo,
 } from "../lib/ipc";
 import { ContextMenu, PromptPopover, type MenuItem } from "./ContextMenu";
+import { IconButton, Monogram, tildePath } from "./Header";
+import { plural } from "./CompareView";
+import { Icon } from "./Icon";
 
 type Row = WorktreeInfo & { ahead: number; behind: number; hasUpstream: boolean };
 type Project = { repo: RepoInfo; rows: Row[] | null; error?: string };
@@ -74,6 +77,9 @@ export function WorktreesView({
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [filter, setFilter] = useState<Filter>("All");
+  const [group, setGroup] = useState(""); // repo id, "" = all projects
+  const [query, setQuery] = useState("");
+  const [smallSearch, setSmallSearch] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number; repo: RepoInfo; row: Row } | null>(null);
   const [prompt, setPrompt] = useState<
     | { kind: "new"; x: number; y: number }
@@ -99,6 +105,8 @@ export function WorktreesView({
     };
   }, [reposKey, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const scoped = group ? projects.filter((p) => p.repo.id === group) : projects;
+
   const act = (p: Promise<unknown>, ok: string) =>
     p.then(() => {
       onToast(ok);
@@ -113,7 +121,9 @@ export function WorktreesView({
 
   const menuItems = (repo: RepoInfo, row: Row): MenuItem[] => {
     const items: MenuItem[] = [
-      ...(row.prunable ? [] : [{ label: "Focus", onClick: () => onGo(repo.id, row.path, false) }]),
+      ...(row.prunable
+        ? []
+        : [{ label: "Focus worktree", onClick: () => onGo(repo.id, row.path, false) }]),
       ...(row.dirty
         ? [{ label: "Review changes", onClick: () => onGo(repo.id, row.path, true) }]
         : []),
@@ -137,8 +147,9 @@ export function WorktreesView({
       });
     else if (!row.isMain)
       items.push({
-        label: "Remove…",
+        label: "Remove worktree…",
         danger: true,
+        divider: true,
         onClick: () => setPrompt({ kind: "remove", x: menu?.x ?? 0, y: menu?.y ?? 0, repo, row }),
       });
     return items;
@@ -146,126 +157,239 @@ export function WorktreesView({
 
   const counts = (Object.keys(FILTERS) as Filter[]).map((f) => [
     f,
-    projects.reduce((n, p) => n + (p.rows?.filter(FILTERS[f]).length ?? 0), 0),
+    scoped.reduce((n, p) => n + (p.rows?.filter(FILTERS[f]).length ?? 0), 0),
   ]) as [Filter, number][];
+
+  const menuAt = (e: MouseEvent<HTMLElement>, repo: RepoInfo, r: Row) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const b = e.currentTarget.getBoundingClientRect();
+    const fromButton = e.type === "click";
+    setMenu({
+      x: fromButton ? b.right - 180 : e.clientX,
+      y: fromButton ? b.bottom + 4 : e.clientY,
+      repo,
+      row: r,
+    });
+  };
 
   const row = (repo: RepoInfo, r: Row) => {
     const focused = repo.id === activeRepoId && r.path === focusedPath;
+    const name = r.branch ?? r.head.slice(0, 7);
+    const unpublished = !!r.branch && !r.hasUpstream && !r.isMain;
     return (
       <div
         key={r.path}
-        role="button"
-        title={`${r.path}\nClick to focus · right-click for more`}
-        onClick={() =>
-          r.prunable ? onToast("This worktree's folder is missing") : onGo(repo.id, r.path, false)
-        }
-        onContextMenu={(e: MouseEvent) => {
-          e.preventDefault();
-          setMenu({ x: e.clientX, y: e.clientY, repo, row: r });
-        }}
-        className={`flex h-8 cursor-default items-center gap-2 px-3 text-[12px] ${
-          focused ? "bg-sel text-sel-fg" : "hover:bg-hover"
-        } ${r.prunable ? "opacity-50" : ""}`}
+        className={`treeRow ${focused ? "current" : ""}`}
+        style={r.prunable ? { opacity: 0.5 } : undefined}
+        onContextMenu={(e) => menuAt(e, repo, r)}
       >
-        <span className={`size-1.5 shrink-0 rounded-full ${focused ? "bg-good" : ""}`} />
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-mono">{r.branch ?? r.head.slice(0, 7)}</span>
-          <span className="ml-2 text-[10px] text-faint">
-            {r.prunable ? "missing" : r.branch ? tail(r.path) : "detached"}
-          </span>
-        </span>
-        {r.isMain && <span className="shrink-0 text-[10px] text-faint">main</span>}
-        {r.locked && <span className="shrink-0 text-[10px] text-faint">locked</span>}
-        {r.dirty && (
-          <button
-            title="Open in Changes"
-            onClick={(e) => {
-              e.stopPropagation();
-              onGo(repo.id, r.path, true);
-            }}
-            className="shrink-0 rounded-full bg-warn/15 px-1.5 text-[10px] leading-[15px] text-warn hover:bg-warn/25"
-          >
-            changes
-          </button>
-        )}
-        {r.branch && !r.hasUpstream && !r.isMain && (
-          <span className="shrink-0 text-[10px] text-faint" title="No upstream branch">
-            local
-          </span>
-        )}
-        {(r.ahead > 0 || r.behind > 0) && (
-          <span
-            className="shrink-0 text-[10px] text-faint tabular-nums"
-            title="Ahead / behind upstream"
-          >
-            {r.ahead > 0 ? `↑${r.ahead}` : ""}
-            {r.ahead > 0 && r.behind > 0 ? " " : ""}
-            {r.behind > 0 ? `↓${r.behind}` : ""}
-          </span>
-        )}
         <button
-          className="shrink-0 rounded px-1 text-[12px] leading-none text-faint hover:bg-hover hover:text-fg"
-          title="Open (default app)"
-          onClick={(e) => {
-            e.stopPropagation();
-            open(repo, r);
-          }}
+          className="treeName"
+          title={r.prunable ? "This worktree's folder is missing" : `Focus ${name}`}
+          onClick={() =>
+            r.prunable ? onToast("This worktree's folder is missing") : onGo(repo.id, r.path, false)
+          }
         >
-          ↗
+          <Icon name="branch" size={15} />
+          <span className="grow ellipsis">
+            <span className={r.branch ? "" : "mono"}>{name}</span>
+            {focused && <span className="green currentTree">Current</span>}
+            <span className="block meta ellipsis">{tildePath(r.path)}</span>
+          </span>
         </button>
+        <button
+          className="treeStatus"
+          title={`View changes for ${name}`}
+          disabled={r.prunable}
+          onClick={() => onGo(repo.id, r.path, true)}
+        >
+          {r.dirty ? (
+            <span className="row orange" style={{ gap: 6 }}>
+              <span className="pip" />
+              <span className="not-small">Modified</span>
+            </span>
+          ) : (
+            <span className="row meta" style={{ gap: 6 }}>
+              <Icon name="check" size={14} />
+              <span className="not-small">Clean</span>
+            </span>
+          )}
+        </button>
+        {r.ahead > 0 || r.behind > 0 ? (
+          <span className="treeSync green mono" title="Ahead / behind upstream">
+            {r.ahead > 0 && `↑${r.ahead}`}
+            {r.ahead > 0 && r.behind > 0 && " "}
+            {r.behind > 0 && `↓${r.behind}`}
+          </span>
+        ) : unpublished ? (
+          // div, not span: the narrow layout hides span.treeSync icons on clean rows.
+          <div className="treeSync sky" title="No upstream branch">
+            <Icon name="push" size={13} />
+            <span className="not-small">Not published</span>
+          </div>
+        ) : r.branch ? (
+          <span className="treeSync meta" title="In sync with its upstream">
+            <Icon name="check" size={13} />
+            <span className="not-small">Up to date</span>
+          </span>
+        ) : (
+          <span className="treeSync meta">—</span>
+        )}
+        <div className="row" style={{ gap: 4, minWidth: 0 }}>
+          {r.prunable && <span className="chip red">missing</span>}
+          {!r.branch && !r.prunable && <span className="chip orange">detached</span>}
+          {r.isMain && (
+            <span className="chip muted not-small" title="The repository's original folder">
+              primary
+            </span>
+          )}
+          {r.locked && <span className="chip muted">locked</span>}
+        </div>
+        <span className="when mono meta" style={{ textAlign: "right" }}>
+          {r.head.slice(0, 7)}
+        </span>
+        <div className="row treeAct">
+          <IconButton
+            icon="terminal"
+            size={15}
+            className="not-small"
+            label="Open (default app)"
+            disabled={r.prunable}
+            onClick={() => open(repo, r)}
+          />
+          <IconButton
+            icon="ellipsis"
+            label={`Manage ${name}`}
+            onClick={(e) => menuAt(e, repo, r)}
+          />
+        </div>
       </div>
     );
   };
 
-  const visible = projects
-    .map((p) => ({ ...p, shown: (p.rows ?? []).filter(FILTERS[filter]) }))
-    .filter((p) => p.rows === null || p.error || p.shown.length > 0 || filter === "All");
+  const q = query.trim().toLowerCase();
+  const matches = (repo: RepoInfo, r: Row) =>
+    !q || [repo.name, r.branch ?? r.head, r.path].join(" ").toLowerCase().includes(q);
+  const visible = scoped
+    .map((p) => ({
+      ...p,
+      shown: (p.rows ?? []).filter((r) => FILTERS[filter](r) && matches(p.repo, r)),
+    }))
+    .filter((p) => p.rows === null || p.error || p.shown.length > 0);
+
+  const searchBox = (
+    <label className="ctrl">
+      <Icon name="search" size={14} />
+      <input
+        value={query}
+        placeholder="Branch, project or folder…"
+        aria-label="Search worktrees"
+        spellCheck={false}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+    </label>
+  );
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-edge px-2">
+    <div className="stack grow workpage">
+      <div className="bar">
+        <h1>Worktrees</h1>
+        {repos.length > 1 && (
+          <select
+            value={group}
+            aria-label="Filter by project"
+            onChange={(e) => setGroup(e.target.value)}
+          >
+            <option value="">All projects</option>
+            {repos.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <div className="grow" />
+        <IconButton
+          icon="search"
+          label="Search worktrees"
+          className="only-small"
+          onClick={() => setSmallSearch((v) => !v)}
+        />
+        <button
+          className="btn bordered"
+          title={`New worktree in the current project, branching from ${newFrom}`}
+          onClick={(e) => setPrompt({ kind: "new", x: e.clientX, y: e.clientY })}
+        >
+          <Icon name="plus" size={15} />
+          <span className="not-small">New worktree</span>
+        </button>
+      </div>
+      <div className="tabs worktabs">
         {counts.map(([f, n]) => (
           <button
             key={f}
+            className="route"
+            aria-current={filter === f ? "page" : undefined}
             onClick={() => setFilter(f)}
-            className={`rounded px-1.5 py-0.5 text-[11px] ${
-              filter === f ? "bg-panel2 text-fg ring-1 ring-edge" : "text-faint hover:text-muted"
-            }`}
           >
             {f}
-            <span className="ml-1 tabular-nums">{n}</span>
+            <span className="count">{n}</span>
           </button>
         ))}
-        <span className="flex-1" />
-        <button
-          title={`New worktree in the current project, branching from ${newFrom}`}
-          onClick={(e) => setPrompt({ kind: "new", x: e.clientX, y: e.clientY })}
-          className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-accent hover:bg-hover"
-        >
-          + New
-        </button>
+        <div className="grow" />
+        <div className="not-small">{searchBox}</div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {visible.length === 0 && (
-          <div className="py-8 text-center text-[12px] text-faint">Nothing here</div>
-        )}
-        {visible.map((p) => (
-          <div key={p.repo.id}>
-            <div className="sticky top-0 z-[1] flex items-center gap-2 bg-surface px-3 pt-2 pb-1 text-[10px] font-semibold tracking-wide text-faint uppercase">
-              <span className="truncate" title={p.repo.path}>
-                {p.repo.name}
-              </span>
-              {p.rows && <span className="font-normal tabular-nums">{p.shown.length}</span>}
-            </div>
-            {p.rows === null ? (
-              <div className="px-3 py-1 text-[11px] text-faint">Loading…</div>
-            ) : p.error ? (
-              <div className="px-3 py-1 text-[11px] break-words text-del">{p.error}</div>
-            ) : (
-              p.shown.map((r) => row(p.repo, r))
-            )}
+      {smallSearch && <div className="only-small workSearchBox">{searchBox}</div>}
+      <div className="scroll treeRows">
+        {visible.length === 0 ? (
+          <div className="blank">
+            <Icon name="search" size={26} />
+            <h2>No matching worktrees</h2>
+            <p>Try another project, filter or name.</p>
+            <button
+              className="btn bordered"
+              onClick={() => {
+                setFilter("All");
+                setGroup("");
+                setQuery("");
+              }}
+            >
+              Clear filters
+            </button>
           </div>
-        ))}
+        ) : (
+          <>
+            <div className="treeRow columnNames">
+              <span>Branch & folder</span>
+              <span>Changes</span>
+              <span>Upstream</span>
+              <span>Notes</span>
+              <span>Head</span>
+              <span />
+            </div>
+            {visible.map((p) => (
+              <div key={p.repo.id} className="treegroup">
+                <h3 className="row" style={{ gap: 9 }} title={p.repo.path}>
+                  <Monogram repo={p.repo} />
+                  {p.repo.name}
+                  {p.rows && <span className="meta">{plural(p.shown.length, "worktree")}</span>}
+                </h3>
+                {p.rows === null ? (
+                  <p className="meta" style={{ padding: "6px 0" }}>
+                    Loading…
+                  </p>
+                ) : p.error ? (
+                  <p className="red break-words select-text" style={{ padding: "6px 0" }}>
+                    {p.error}
+                  </p>
+                ) : (
+                  p.shown.map((r) => row(p.repo, r))
+                )}
+              </div>
+            ))}
+          </>
+        )}
       </div>
       {menu && (
         <ContextMenu

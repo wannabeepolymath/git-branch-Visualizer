@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { reviewStates, type BranchInfo, type ReviewState } from "../lib/ipc";
 import { relTime } from "../lib/relTime";
-import { ComparisonBody } from "./CompareView";
+import { ComparisonBody, plural } from "./CompareView";
+import { IconButton } from "./Header";
+import { Icon } from "./Icon";
 
 const ago = (ms: number) => {
   const t = relTime(Math.floor(ms / 1000));
@@ -157,6 +159,7 @@ export function ReviewsView({
   const sel = selected && checkpoints[selected] ? selected : (tracked[0] ?? null);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
   // Viewed files belong to one review pass: keyed by branch + checkpoint + tip.
   const [viewed, setViewed] = useState<{ key: string; paths: Set<string> }>({
     key: "",
@@ -190,136 +193,190 @@ export function ReviewsView({
     setViewed({ key: viewKey, paths: next });
   };
 
+  const tone = (b: string) => {
+    const s = states[b];
+    if (!s) return "meta";
+    if (!s.tip) return "red";
+    if (s.rewritten) return "orange";
+    return s.new > 0 ? "sky" : "green";
+  };
   const badge = (b: string) => {
     const s = states[b];
-    if (!s) return <span className="text-faint">…</span>;
-    if (!s.tip) return <span className="text-del">branch gone</span>;
-    if (s.rewritten) return <span className="text-warn">history rewritten</span>;
+    if (!s) return <span className="meta">…</span>;
+    if (!s.tip) return <span className="chip red">gone</span>;
+    if (s.rewritten) return <span className="chip orange">rewritten</span>;
     return s.new > 0 ? (
-      <span className="rounded-full bg-accent-soft px-1.5 leading-[15px] text-accent">
-        {s.new} new
-      </span>
+      <span className="chip sky">{s.new} new</span>
     ) : (
-      <span className="text-faint">up to date</span>
+      <Icon name="check" size={13} />
     );
   };
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="max-h-[38%] shrink-0 overflow-y-auto border-b border-edge py-1">
-        {tracked.map((b) => (
-          <div
-            key={b}
-            role="button"
-            onClick={() => setSelected(b)}
-            className={`group flex h-7 cursor-default items-center gap-2 px-3 text-[12px] ${
-              b === sel ? "bg-sel text-sel-fg" : "hover:bg-hover"
-            }`}
-          >
-            <span className="min-w-0 flex-1 truncate font-mono">{b}</span>
-            <span className="shrink-0 text-[10px]">{badge(b)}</span>
+    <div className={`splitview grow reviewwrap ${detailOpen ? "detail-open" : ""}`}>
+      <aside className="side reviewSide">
+        <div className="bar">
+          <h2>Tracked branches</h2>
+        </div>
+        <div className="scroll">
+          {tracked.length === 0 && (
+            <div className="blank">
+              <Icon name="reviews" size={26} />
+              <h2>Follow a branch</h2>
+              <p>
+                Track a branch to mark it reviewed. When new commits land — from you, a teammate or
+                an agent — they show up here with just the changes since your last look.
+              </p>
+            </div>
+          )}
+          {tracked.map((b) => (
             <button
-              title={`Stop tracking ${b}`}
-              aria-label={`Stop tracking ${b}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                clear(b);
+              key={b}
+              className={`reviewrow ${b === sel ? "selected" : ""}`}
+              onClick={() => {
+                setSelected(b);
+                setDetailOpen(true);
               }}
-              className="shrink-0 rounded px-1 text-[11px] text-faint opacity-0 group-hover:opacity-100 hover:bg-hover hover:text-fg"
             >
-              ✕
+              <span className={tone(b)}>
+                <Icon name="reviews" size={16} />
+              </span>
+              <span className="stack grow">
+                <span className="space">
+                  <strong className="ellipsis">{b}</strong>
+                  {badge(b)}
+                </span>
+                <span className="meta ellipsis">
+                  Reviewed {checkpoints[b].hash.slice(0, 7)} · {ago(checkpoints[b].at)}
+                </span>
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="sidecta stack" style={{ gap: 6, padding: "10px 12px" }}>
+          <div className="row" style={{ gap: 6 }}>
+            <label className="ctrl grow">
+              <Icon name="branch" size={14} />
+              <input
+                value={draft}
+                list="bv-review-refs"
+                placeholder={tracked.length ? "Track another branch…" : "Branch to track…"}
+                aria-label="Branch to track"
+                spellCheck={false}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") startTracking(draft);
+                }}
+              />
+            </label>
+            <button
+              className="btn bordered"
+              disabled={!draft.trim()}
+              onClick={() => startTracking(draft)}
+            >
+              Track
             </button>
           </div>
-        ))}
-        <div className="flex items-center gap-1.5 px-3 py-1">
-          <input
-            value={draft}
-            list="bv-review-refs"
-            placeholder={tracked.length ? "Track another branch…" : "Branch to track…"}
-            aria-label="Branch to track"
-            spellCheck={false}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") startTracking(draft);
-            }}
-            className="h-6 min-w-0 flex-1 rounded border border-edge bg-surface px-1.5 font-mono text-[11px] text-fg outline-none placeholder:font-sans placeholder:text-faint focus:border-accent"
-          />
-          <button
-            disabled={!draft.trim()}
-            onClick={() => startTracking(draft)}
-            className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-accent hover:bg-hover disabled:opacity-40"
-          >
-            Track
-          </button>
           {suggest && !checkpoints[suggest] && !draft && (
             <button
-              onClick={() => startTracking(suggest)}
-              className="shrink-0 truncate rounded px-1.5 py-0.5 text-[11px] text-faint hover:bg-hover hover:text-fg"
+              className="btn tight ellipsis sky"
+              style={{ alignSelf: "flex-start" }}
               title={`Track ${suggest}`}
+              onClick={() => startTracking(suggest)}
             >
-              + {suggest}
+              <Icon name="plus" size={13} />
+              Track {suggest}
             </button>
           )}
+          {error && <p className="red hint break-words">{error}</p>}
           <datalist id="bv-review-refs">
             {branches.map((b) => (
               <option key={b.name} value={b.name} />
             ))}
           </datalist>
         </div>
-        {error && <div className="px-3 pb-1 text-[11px] text-del">{error}</div>}
-      </div>
+      </aside>
 
-      {!sel || !cp ? (
-        <div className="px-6 py-8 text-center">
-          <div className="text-[12px] text-muted">Follow a branch</div>
-          <div className="mt-1 text-[11px] text-faint">
-            Track a branch to mark it reviewed. When new commits land — from you, a teammate or an
-            agent — they show up here with just the changes since your last look.
+      <article className="grow stack reviewDetail">
+        {!sel || !cp ? (
+          <div className="blank grow">
+            <Icon name="reviews" size={26} />
+            <h2>Nothing tracked yet</h2>
+            <p>Pick a branch on the left to follow what lands on it.</p>
           </div>
-        </div>
-      ) : !st?.tip ? (
-        <div className="py-8 text-center text-[12px] text-faint">
-          {st ? `${sel} no longer exists` : "Loading…"}
-        </div>
-      ) : (
-        <ComparisonBody
-          repoId={repoId}
-          base={cp.hash}
-          head={st.tip}
-          refreshKey={refreshKey}
-          onToast={onToast}
-          emptyLabel="Nothing new since your review"
-          viewed={viewedPaths}
-          onToggleViewed={toggleViewed}
-          extra={(c) => (
-            <div className="flex shrink-0 items-center gap-2 px-3 py-1.5 text-[11px] text-faint">
-              <span className="min-w-0 truncate">
-                Reviewed <span className="font-mono">{cp.hash.slice(0, 7)}</span> {ago(cp.at)}
-                {st.rewritten && <span className="text-warn"> · history rewritten since</span>}
-                {c.files.length > 0 && (
-                  <>
-                    {" "}
-                    · {viewedPaths.size}/{c.files.length} viewed
-                  </>
-                )}
-              </span>
-              <span className="flex-1" />
-              <button
-                disabled={c.aheadTotal === 0 && !st.rewritten}
+        ) : (
+          <>
+            <div className="bar rule">
+              <IconButton
+                icon="back"
+                label="Back to tracked branches"
+                className="only-small"
+                onClick={() => setDetailOpen(false)}
+              />
+              <Icon name="branch" size={16} />
+              <h2 className="ellipsis">{sel}</h2>
+              {st?.tip && (
+                <button
+                  className="btn primary"
+                  disabled={st.new === 0 && !st.rewritten}
+                  title={`Move the checkpoint to ${sel}'s tip`}
+                  onClick={() => {
+                    mark(sel, st.tip!, true).then(
+                      () => setViewed({ key: "", paths: new Set() }),
+                      (e: unknown) => onToast(e instanceof Error ? e.message : String(e)),
+                    );
+                  }}
+                >
+                  <Icon name="check" size={14} />
+                  <span className="not-small">Mark all reviewed</span>
+                </button>
+              )}
+              <IconButton
+                icon="x"
+                label={`Stop tracking ${sel}`}
                 onClick={() => {
-                  mark(sel, st.tip!, true).then(
-                    () => setViewed({ key: "", paths: new Set() }),
-                    (e: unknown) => onToast(e instanceof Error ? e.message : String(e)),
-                  );
+                  clear(sel);
+                  setDetailOpen(false);
                 }}
-                className="shrink-0 rounded bg-accent px-2 py-1 text-[11px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-40"
-              >
-                Mark all reviewed
-              </button>
+              />
             </div>
-          )}
-        />
-      )}
+            {!st?.tip ? (
+              <div className="blank grow">
+                <Icon name="warn" size={26} />
+                <h2>{st ? `${sel} no longer exists` : "Loading…"}</h2>
+              </div>
+            ) : (
+              <>
+                <div style={{ padding: "0 var(--pad)" }}>
+                  <div className="space since" style={{ marginTop: 14 }}>
+                    <h2>Since last review</h2>
+                    {st.new > 0 ? (
+                      <span className="chip sky">{plural(st.new, "new commit")}</span>
+                    ) : (
+                      <span className="meta">Up to date</span>
+                    )}
+                  </div>
+                  <div className="meta row checkpoint">
+                    <Icon name="pinmark" size={14} />
+                    Checkpoint <code className="mono">{cp.hash.slice(0, 7)}</code> · {ago(cp.at)}
+                    {st.rewritten && <span className="orange">· history rewritten since</span>}
+                  </div>
+                </div>
+                <ComparisonBody
+                  repoId={repoId}
+                  base={cp.hash}
+                  head={st.tip}
+                  refreshKey={refreshKey}
+                  onToast={onToast}
+                  emptyLabel="Nothing new since your review"
+                  viewed={viewedPaths}
+                  onToggleViewed={toggleViewed}
+                />
+              </>
+            )}
+          </>
+        )}
+      </article>
     </div>
   );
 }
