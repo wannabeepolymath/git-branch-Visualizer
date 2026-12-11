@@ -60,7 +60,7 @@ export default function App() {
   // worktrees fetch defaults it to the main worktree and self-heals if it vanishes.
   const [focusedWorktree, setFocusedWorktree] = useState<string>("");
   // Worktree to focus once the project being switched to has listed it.
-  const pendingFocus = useRef<string | null>(null);
+  const pendingFocus = useRef<{ repoId: string; path: string } | null>(null);
   const [selectedRefs, setSelectedRefs] = useState<string[]>([]);
   // Refs picked in Compare; null = defaults (main ← the focused branch).
   const [comparePair, setComparePair] = useState<{ base: string; head: string } | null>(null);
@@ -142,28 +142,32 @@ export default function App() {
 
   // The worktree the app acts on. Pass undefined when it's the main worktree so
   // backend commands use the repo path directly and skip worktree validation.
-  // Actions run in the focused worktree; pass undefined for the registered repo
-  // path so the backend uses it directly and skips worktree validation.
   const worktreeArg = focusedWorktree && focusedWorktree !== repoPath ? focusedWorktree : undefined;
 
-  const { status: workStatus, reload: reloadStatus } = useWorkingStatus(
-    repoId,
-    worktreeArg,
-    refreshKey,
-    show,
-  );
+  const {
+    status: workStatus,
+    error: workStatusError,
+    reload: reloadStatus,
+  } = useWorkingStatus(repoId, worktreeArg, refreshKey, show);
   const dirtyCount = changeCount(workStatus);
   const focusedBranch = worktrees.find((w) => w.path === focusedWorktree)?.branch ?? null;
   const reviews = useReviews(repoId, refreshKey, show);
   const { mark: markReviewed } = reviews;
   const markFocusedReviewed = useCallback(
     (hash: string) => {
-      if (focusedBranch) markReviewed(focusedBranch, hash).catch((e: unknown) => show(String(e)));
+      if (focusedBranch)
+        markReviewed(focusedBranch, hash).catch((e: unknown) =>
+          show(e instanceof Error ? e.message : String(e)),
+        );
     },
     [focusedBranch, markReviewed, show],
   );
   const compareBase = comparePair?.base ?? defaultBase(branches);
-  const compareHead = comparePair?.head ?? focusedBranch ?? "HEAD";
+  // A detached focused worktree: its own commit. "HEAD" would resolve in the
+  // repo's main worktree, which is not what the user is looking at.
+  const focusedRef =
+    focusedBranch ?? worktrees.find((w) => w.path === focusedWorktree)?.head ?? "HEAD";
+  const compareHead = comparePair?.head ?? focusedRef;
   const openCompare = useCallback(
     (base: string, head: string) => {
       setComparePair({ base, head });
@@ -250,11 +254,15 @@ export default function App() {
         if (!live) return;
         setWorktrees((cur) => (sameJson(cur, ws) ? cur : ws));
         // A worktree picked in another project (Worktrees tab) wins once it's listed.
+        // Consumed by this project's first listing either way, so a worktree that
+        // never shows up can't hijack focus on a later visit.
         const want = pendingFocus.current;
-        if (want && ws.some((w) => w.path === want)) {
+        if (want?.repoId === repoId) {
           pendingFocus.current = null;
-          setFocusedWorktree(want);
-          return;
+          if (ws.some((w) => w.path === want.path)) {
+            setFocusedWorktree(want.path);
+            return;
+          }
         }
         // Default focus to the registered worktree; self-heal if focus is gone.
         setFocusedWorktree((cur) =>
@@ -364,7 +372,7 @@ export default function App() {
     (id: string, path: string, changes: boolean) => {
       if (id === repoIdRef.current) setFocusedWorktree(path);
       else {
-        pendingFocus.current = path;
+        pendingFocus.current = { repoId: id, path };
         void switchRepo(id);
       }
       if (changes) setTab("changes");
@@ -472,7 +480,7 @@ export default function App() {
               repos={settings.repos}
               activeRepoId={activeRepo.id}
               focusedPath={focusedWorktree}
-              newFrom={focusedBranch ?? "HEAD"}
+              newFrom={focusedRef}
               refreshKey={refreshKey}
               openTargets={settings.openTargets}
               defaultOpenTarget={settings.defaultOpenTarget}
@@ -496,6 +504,7 @@ export default function App() {
               worktreePath={worktreeArg}
               branch={focusedBranch}
               status={workStatus}
+              statusError={workStatusError}
               reload={reloadStatus}
               confirmActions={settings.confirmActions}
               onToast={show}

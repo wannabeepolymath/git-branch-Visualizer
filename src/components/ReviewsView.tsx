@@ -37,21 +37,24 @@ export function useReviews(
     repoId,
     cps: readRepo(repoId),
   }));
+  // Re-read on repo switch during render, so `checkpoints` (and the callbacks
+  // that close over it) keep a stable identity between renders.
+  if (loaded.repoId !== repoId) setLoaded({ repoId, cps: readRepo(repoId) });
   const checkpoints = loaded.repoId === repoId ? loaded.cps : readRepo(repoId);
   const [states, setStates] = useState<{ key: string; map: Record<string, ReviewState> } | null>(
     null,
   );
 
-  const save = useCallback(
-    (next: Checkpoints) => {
-      if (!repoId) return;
-      const all = readAll();
-      all[repoId] = next;
-      localStorage.setItem(KEY, JSON.stringify(all));
-      setLoaded({ repoId, cps: next });
-    },
-    [repoId],
-  );
+  // Applies `change` to what's stored now (not a render-time copy), so two
+  // overlapping actions can't drop each other's write. `rid` is the repo the
+  // action started in, even if the user has switched since.
+  const update = useCallback((rid: string, change: (cur: Checkpoints) => Checkpoints) => {
+    const all = readAll();
+    const next = change(all[rid] ?? {});
+    all[rid] = next;
+    localStorage.setItem(KEY, JSON.stringify(all));
+    setLoaded((l) => (l.repoId === rid ? { repoId: rid, cps: next } : l));
+  }, []);
 
   const key = `${repoId}\n${JSON.stringify(checkpoints)}`;
   useEffect(() => {
@@ -71,43 +74,56 @@ export function useReviews(
     };
   }, [key, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /** Mark `branch` reviewed up to `hash`. Refuses to move an existing checkpoint
-   *  backwards — clear it first if that's really meant. */
+  /** Mark `branch` reviewed up to `hash`, which must be in the branch's history.
+   *  Refuses to move an existing checkpoint backwards unless `allowBack` (the
+   *  Reviews tab's button, acknowledging a branch that was reset). */
   const mark = useCallback(
-    async (branch: string, hash: string) => {
+    async (branch: string, hash: string, allowBack = false) => {
       if (!repoId) return;
-      const cur = checkpoints[branch];
-      if (cur && cur.hash !== hash) {
-        const [st] = await reviewStates(repoId, [[cur.hash, hash]]);
+      const rid = repoId;
+      const [onBranch] = await reviewStates(rid, [[hash, branch]]);
+      if (!onBranch?.tip) throw new Error(`No branch named '${branch}'`);
+      if (onBranch.rewritten) {
+        onToast(`Not marked: ${hash.slice(0, 7)} isn't on ${branch}`);
+        return;
+      }
+      const cur = readRepo(rid)[branch];
+      if (!allowBack && cur && cur.hash !== hash) {
+        const [st] = await reviewStates(rid, [[cur.hash, hash]]);
         if (st && st.new === 0 && st.rewritten) {
           onToast(`Not moved: that commit is before your ${branch} checkpoint. Clear it first.`);
           return;
         }
       }
-      save({ ...checkpoints, [branch]: { hash, at: Date.now() } });
+      update(rid, (c) => ({ ...c, [branch]: { hash, at: Date.now() } }));
       onToast(`Marked ${branch} reviewed at ${hash.slice(0, 7)}`);
     },
-    [repoId, checkpoints, save, onToast],
+    [repoId, update, onToast],
   );
 
   /** Start tracking `branch` at its current tip. */
   const track = useCallback(
     async (branch: string) => {
       if (!repoId) return;
-      const [st] = await reviewStates(repoId, [[branch, branch]]);
+      const rid = repoId;
+      const [st] = await reviewStates(rid, [[branch, branch]]);
       if (!st?.tip) throw new Error(`No branch named '${branch}'`);
-      save({ ...checkpoints, [branch]: { hash: st.tip, at: Date.now() } });
+      const tip = st.tip;
+      update(rid, (c) => ({ ...c, [branch]: { hash: tip, at: Date.now() } }));
     },
-    [repoId, checkpoints, save],
+    [repoId, update],
   );
 
   const clear = useCallback(
     (branch: string) => {
-      const next = { ...checkpoints };
-      delete next[branch];
-      save(next);
+      if (!repoId) return;
+      update(repoId, (c) => {
+        const next = { ...c };
+        delete next[branch];
+        return next;
+      });
     },
-    [checkpoints, save],
+    [repoId, update],
   );
 
   const map = states?.key === key ? states.map : {};
@@ -291,7 +307,10 @@ export function ReviewsView({
               <button
                 disabled={c.aheadTotal === 0 && !st.rewritten}
                 onClick={() => {
-                  void mark(sel, st.tip!).then(() => setViewed({ key: "", paths: new Set() }));
+                  mark(sel, st.tip!, true).then(
+                    () => setViewed({ key: "", paths: new Set() }),
+                    (e: unknown) => onToast(e instanceof Error ? e.message : String(e)),
+                  );
                 }}
                 className="shrink-0 rounded bg-accent px-2 py-1 text-[11px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-40"
               >

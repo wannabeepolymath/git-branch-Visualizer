@@ -1226,9 +1226,21 @@ pub fn add_worktree(repo: &str, branch: &str, from: &str) -> Result<String, Stri
     git(repo, &["check-ref-format", "--branch", branch])
         .map_err(|_| format!("not a valid branch name: '{branch}'"))?;
     let dir = worktree_dir_for(repo, branch)?;
-    let exists = git(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok();
-    if exists {
+    let local = git(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok();
+    // A remote-only branch ("origin/feat"): let git create the tracking branch,
+    // rather than a same-named branch from `from` with none of its history.
+    let remote = if local {
+        String::new()
+    } else {
+        git(repo, &["for-each-ref", "--count=1", "--format=%(refname:short)", &format!("refs/remotes/*/{branch}")])
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    if local {
         git(repo, &["worktree", "add", &dir, branch])?;
+    } else if !remote.is_empty() {
+        git(repo, &["worktree", "add", "--track", "-b", branch, &dir, &remote])?;
     } else {
         verify_ref(repo, from)?;
         git(repo, &["worktree", "add", "-b", branch, &dir, from.trim()])?;
@@ -1236,11 +1248,23 @@ pub fn add_worktree(repo: &str, branch: &str, from: &str) -> Result<String, Stri
     Ok(dir)
 }
 
-/// `git worktree remove`: refuses a worktree with changes or untracked files,
-/// and the main worktree. Nothing is forced.
-pub fn remove_worktree(repo: &str, path: &str) -> Result<(), String> {
+/// Prefix of the error `remove_worktree` returns when ignored files would go too.
+pub const IGNORED_FILES: &str = "ignored files: ";
+
+/// `git worktree remove`: git refuses a worktree with changes or untracked files,
+/// and the main worktree. It silently deletes ignored files (.env, local DBs,
+/// node_modules), so unless `delete_ignored`, those are listed back as an
+/// `IGNORED_FILES` error for the user to confirm. Nothing is ever forced.
+pub fn remove_worktree(repo: &str, path: &str, delete_ignored: bool) -> Result<(), String> {
     if !std::path::Path::new(path).is_absolute() {
         return Err(format!("not a worktree path: {path}"));
+    }
+    if !delete_ignored {
+        let out = git(path, &["status", "--porcelain", "--ignored"]).unwrap_or_default();
+        let ignored: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix("!! ")).collect();
+        if !ignored.is_empty() {
+            return Err(format!("{IGNORED_FILES}{}", ignored.join(", ")));
+        }
     }
     git(repo, &["worktree", "remove", path]).map(|_| ())
 }
@@ -1826,13 +1850,36 @@ mod tests {
         let ws = get_worktrees(&repo).unwrap();
         assert_eq!(ws.iter().filter_map(|w| w.branch.as_deref()).collect::<Vec<_>>(), ["main", "existing", "feat/new"]);
         assert!(add_worktree(&repo, "--force", "main").is_err());
+        // Remote-only branch: tracks the remote instead of branching from `from`.
+        // The repo is its own "origin": fetch a branch, then delete the local copy.
+        git(&repo, &["branch", "feat/remote", "existing"]).unwrap();
+        git(&repo, &["remote", "add", "origin", &repo]).unwrap();
+        git(&repo, &["fetch", "-q", "origin"]).unwrap();
+        git(&repo, &["branch", "-D", "feat/remote"]).unwrap();
+        commit(&repo, "a", "2", "main moves");
+        let _ = std::fs::remove_dir_all(worktree_dir_for(&repo, "feat/remote").unwrap());
+        let tracked = add_worktree(&repo, "feat/remote", "main").unwrap();
+        assert_eq!(
+            git(&repo, &["rev-parse", "feat/remote"]).unwrap(),
+            git(&repo, &["rev-parse", "existing"]).unwrap()
+        );
+        assert_eq!(git(&tracked, &["rev-parse", "--abbrev-ref", "@{u}"]).unwrap().trim(), "origin/feat/remote");
+        remove_worktree(&repo, &tracked, true).unwrap();
         assert!(add_worktree(&repo, "bad..name", "main").is_err());
 
         std::fs::write(std::path::Path::new(&made).join("junk"), "x").unwrap();
-        assert!(remove_worktree(&repo, &made).is_err(), "a worktree with untracked files must not be removed");
+        assert!(remove_worktree(&repo, &made, true).is_err(), "a worktree with untracked files must not be removed");
         std::fs::remove_file(std::path::Path::new(&made).join("junk")).unwrap();
-        remove_worktree(&repo, &made).unwrap();
-        assert!(remove_worktree(&repo, &repo).is_err(), "main worktree");
+        // Ignored files are listed back unless deleting them was confirmed.
+        std::fs::write(std::path::Path::new(&made).join(".git-info-exclude-me"), "x").unwrap();
+        let exclude = git(&made, &["rev-parse", "--git-path", "info/exclude"]).unwrap();
+        let exclude = std::path::Path::new(&made).join(exclude.trim());
+        std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        std::fs::write(&exclude, ".git-info-exclude-me\n").unwrap();
+        let err = remove_worktree(&repo, &made, false).unwrap_err();
+        assert_eq!(err, format!("{IGNORED_FILES}.git-info-exclude-me"));
+        remove_worktree(&repo, &made, true).unwrap();
+        assert!(remove_worktree(&repo, &repo, true).is_err(), "main worktree");
         std::fs::remove_dir_all(&dir).unwrap();
         prune_worktrees(&repo).unwrap();
         assert_eq!(get_worktrees(&repo).unwrap().len(), 1);

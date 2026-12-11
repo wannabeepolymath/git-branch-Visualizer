@@ -3,6 +3,7 @@ import {
   addWorktree,
   getBranches,
   getWorktrees,
+  IGNORED_FILES,
   openWorktree,
   pruneWorktrees,
   removeWorktree,
@@ -76,7 +77,7 @@ export function WorktreesView({
   const [menu, setMenu] = useState<{ x: number; y: number; repo: RepoInfo; row: Row } | null>(null);
   const [prompt, setPrompt] = useState<
     | { kind: "new"; x: number; y: number }
-    | { kind: "remove"; x: number; y: number; repo: RepoInfo; row: Row }
+    | { kind: "remove"; x: number; y: number; repo: RepoInfo; row: Row; ignored?: boolean }
     | null
   >(null);
   const reposKey = repos.map((r) => `${r.id}\n${r.path}`).join("\n");
@@ -112,7 +113,7 @@ export function WorktreesView({
 
   const menuItems = (repo: RepoInfo, row: Row): MenuItem[] => {
     const items: MenuItem[] = [
-      { label: "Focus", onClick: () => onGo(repo.id, row.path, false) },
+      ...(row.prunable ? [] : [{ label: "Focus", onClick: () => onGo(repo.id, row.path, false) }]),
       ...(row.dirty
         ? [{ label: "Review changes", onClick: () => onGo(repo.id, row.path, true) }]
         : []),
@@ -155,7 +156,9 @@ export function WorktreesView({
         key={r.path}
         role="button"
         title={`${r.path}\nClick to focus · right-click for more`}
-        onClick={() => onGo(repo.id, r.path, false)}
+        onClick={() =>
+          r.prunable ? onToast("This worktree's folder is missing") : onGo(repo.id, r.path, false)
+        }
         onContextMenu={(e: MouseEvent) => {
           e.preventDefault();
           setMenu({ x: e.clientX, y: e.clientY, repo, row: r });
@@ -294,11 +297,22 @@ export function WorktreesView({
           x={prompt.x}
           y={prompt.y}
           title={`Remove the worktree at ${tail(prompt.row.path)}? Git refuses if it has changes; the branch is kept.`}
-          confirmLabel="Remove"
+          confirmLabel={prompt.ignored ? "Delete them too" : "Remove"}
           danger
           onClose={() => setPrompt(null)}
           onConfirm={async () => {
-            await removeWorktree(prompt.repo.id, prompt.row.path);
+            try {
+              await removeWorktree(prompt.repo.id, prompt.row.path, !!prompt.ignored);
+            } catch (e) {
+              // Ignored files (.env, local DBs) would be deleted silently: name
+              // them and let the user decide, instead of dead-ending.
+              const msg = String(e);
+              if (!prompt.ignored && msg.startsWith(IGNORED_FILES)) {
+                setPrompt((p) => (p?.kind === "remove" ? { ...p, ignored: true } : p));
+                throw `These ignored files will be deleted with it: ${msg.slice(IGNORED_FILES.length)}`;
+              }
+              throw e;
+            }
             onToast("Worktree removed");
             onChanged();
           }}

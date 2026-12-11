@@ -554,9 +554,10 @@ pub async fn remove_worktree(
     state: State<'_, AppState>,
     repo_id: String,
     worktree_path: String,
+    delete_ignored: bool,
 ) -> Result<(), String> {
     let path = state.repo_path(&repo_id)?;
-    git::remove_worktree(&path, &worktree_path)
+    git::remove_worktree(&path, &worktree_path, delete_ignored)
 }
 
 #[tauri::command]

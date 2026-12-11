@@ -287,9 +287,16 @@ export const diffRangeFile = (
 export const addWorktree = (repoId: string, branch: string, from: string): Promise<string> =>
   invoke("add_worktree", { repoId, branch, from });
 
-/** `git worktree remove` — refuses worktrees with changes; never forced. */
-export const removeWorktree = (repoId: string, worktreePath: string): Promise<void> =>
-  invoke("remove_worktree", { repoId, worktreePath });
+/** Error prefix when removal would also delete ignored files (see git::IGNORED_FILES). */
+export const IGNORED_FILES = "ignored files: ";
+
+/** `git worktree remove` — refuses worktrees with changes; never forced. Unless
+ *  `deleteIgnored`, rejects with IGNORED_FILES + the list when ignored files exist. */
+export const removeWorktree = (
+  repoId: string,
+  worktreePath: string,
+  deleteIgnored: boolean,
+): Promise<void> => invoke("remove_worktree", { repoId, worktreePath, deleteIgnored });
 
 /** Forget worktrees whose directories were deleted. */
 export const pruneWorktrees = (repoId: string): Promise<void> =>
@@ -311,7 +318,9 @@ export const reviewStates = (repoId: string, items: [string, string][]): Promise
  * visible). `changedAt` is when the last change was seen, in unix ms. Resolves to
  * an unlisten fn.
  */
-export function onRepoChanged(cb: (repoId: string, changedAt: number) => void): Promise<UnlistenFn> {
+export function onRepoChanged(
+  cb: (repoId: string, changedAt: number) => void,
+): Promise<UnlistenFn> {
   return listen<{ repoId: string; changedAt: number }>("repo-changed", (e) =>
     cb(e.payload.repoId, e.payload.changedAt),
   );

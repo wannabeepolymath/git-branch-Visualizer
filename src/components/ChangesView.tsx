@@ -25,7 +25,11 @@ export function useWorkingStatus(
   onToast: (msg: string) => void,
 ) {
   const target = `${repoId}\n${worktreePath ?? ""}`;
-  const [loaded, setLoaded] = useState<{ target: string; status: WorkingStatus } | null>(null);
+  const [loaded, setLoaded] = useState<{
+    target: string;
+    status: WorkingStatus | null;
+    error: string | null;
+  } | null>(null);
   const targetRef = useRef(target);
   targetRef.current = target;
   // Latest load wins: two refreshes of one target can finish out of order.
@@ -36,14 +40,25 @@ export function useWorkingStatus(
     const n = ++seq.current;
     getStatus(repoId, worktreePath)
       .then((status) => {
-        if (targetRef.current === t && seq.current === n) setLoaded({ target: t, status });
+        if (targetRef.current === t && seq.current === n)
+          setLoaded({ target: t, status, error: null });
       })
-      .catch((e: unknown) => onToast(String(e)));
+      .catch((e: unknown) => {
+        // Kept, not just toasted: otherwise the Changes tab reads "loading" forever.
+        if (targetRef.current === t && seq.current === n)
+          setLoaded((l) => ({
+            target: t,
+            status: l?.target === t ? l.status : null,
+            error: String(e),
+          }));
+        onToast(String(e));
+      });
   }, [repoId, worktreePath, onToast]);
   useEffect(() => {
     reload();
   }, [reload, refreshKey]);
-  return { status: loaded?.target === target ? loaded.status : null, reload };
+  const mine = loaded?.target === target ? loaded : null;
+  return { status: mine?.status ?? null, error: mine?.error ?? null, reload };
 }
 
 export const changeCount = (s: WorkingStatus | null) =>
@@ -62,6 +77,7 @@ export function ChangesView({
   worktreePath,
   branch,
   status,
+  statusError,
   reload,
   confirmActions,
   onToast,
@@ -72,6 +88,8 @@ export function ChangesView({
   /** Branch checked out in the worktree; null when detached. */
   branch: string | null;
   status: WorkingStatus | null;
+  /** Why the last status read failed (e.g. the worktree's folder is gone). */
+  statusError: string | null;
   reload: () => void;
   confirmActions: boolean;
   onToast: (msg: string) => void;
@@ -335,8 +353,18 @@ export function ChangesView({
             {actionError}
           </div>
         )}
+        {statusError && (
+          <div
+            role="alert"
+            className="mb-2 rounded border border-del/30 bg-del/10 px-2 py-1.5 text-[11px] break-words whitespace-pre-wrap text-del"
+          >
+            {statusError}
+          </div>
+        )}
         {status === null ? (
-          <div className="py-6 text-center text-[12px] text-faint">Reading working tree…</div>
+          !statusError && (
+            <div className="py-6 text-center text-[12px] text-faint">Reading working tree…</div>
+          )
         ) : clean ? (
           <div className="py-10 text-center">
             <div className="text-[12px] text-muted">Working tree clean</div>
