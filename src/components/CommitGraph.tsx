@@ -361,6 +361,8 @@ const DetailPanel = memo(function DetailPanel({
  * Refetches on repo change, external refresh, and each time it's opened — the
  * .git watcher misses raw file edits, so opening acts as a manual refresh.
  */
+const ROW_PAGE = 200;
+
 const WorkingChanges = memo(function WorkingChanges({
   repoId,
   worktreePath,
@@ -381,6 +383,9 @@ const WorkingChanges = memo(function WorkingChanges({
   const [openDiff, setOpenDiff] = useState<string | null>(null); // "s:path" / "u:path"
   const [diffText, setDiffText] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  // ponytail: rows rendered per section. Rendering all of a 60k-file status at once
+  // froze the UI; virtualize the list if paging through "Show more" gets tedious.
+  const [rowCap, setRowCap] = useState(ROW_PAGE);
   // A codebase-affecting action is armed and awaiting tick/cross confirmation.
   // Only one at a time; `run` carries the intent, `label` names it, `danger` reddens the tick.
   const [pending, setPending] = useState<{
@@ -454,6 +459,7 @@ const WorkingChanges = memo(function WorkingChanges({
     setDiffText(null);
     setPending(null);
     setActionError(null);
+    setRowCap(ROW_PAGE);
   }, [repoId, worktreePath]);
 
   const staged = status?.staged ?? [];
@@ -604,6 +610,16 @@ const WorkingChanges = memo(function WorkingChanges({
     </div>
   );
 
+  const showMore = (total: number) =>
+    total > rowCap && (
+      <button
+        className="py-0.5 text-[10px] text-faint hover:text-fg"
+        onClick={() => setRowCap((c) => c + ROW_PAGE)}
+      >
+        Show {Math.min(ROW_PAGE, total - rowCap)} more ({total - rowCap} hidden)
+      </button>
+    );
+
   return (
     <div className="shrink-0 border-b border-edge">
       <button
@@ -638,7 +654,8 @@ const WorkingChanges = memo(function WorkingChanges({
                 () => act(unstageFiles(repoId, staged.map((f) => f.path), worktreePath), "Unstaged all"),
                 false,
               )}
-              {staged.map((f) => renderFile(f, true))}
+              {staged.slice(0, rowCap).map((f) => renderFile(f, true))}
+              {showMore(staged.length)}
             </>
           )}
           {unstaged.length > 0 && (
@@ -651,7 +668,8 @@ const WorkingChanges = memo(function WorkingChanges({
                 () => act(stageFiles(repoId, ["."], worktreePath), "Staged all"),
                 staged.length > 0,
               )}
-              {unstaged.map((f) => renderFile(f, false))}
+              {unstaged.slice(0, rowCap).map((f) => renderFile(f, false))}
+              {showMore(unstaged.length)}
             </>
           )}
         </div>

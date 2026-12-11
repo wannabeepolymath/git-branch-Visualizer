@@ -2,8 +2,8 @@
 //! All functions take the repo's working-tree path. Pure parsers are unit-tested.
 
 use serde::Serialize;
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{LazyLock, Mutex, OnceLock};
@@ -853,11 +853,35 @@ fn with_paths(head: &[&str], paths: &[String]) -> Vec<String> {
     args
 }
 
+/// Run `git <head>` with literal pathspecs fed NUL-separated on stdin, not argv:
+/// "Unstage all" over ~60k files overflows the argv limit (E2BIG) otherwise.
+fn git_stdin_paths(repo: &str, head: &[&str], paths: &[String]) -> Result<(), String> {
+    let mut child = git_cmd(repo, head)
+        .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run git: {e}"))?;
+    let mut input = Vec::new();
+    for p in paths {
+        input.extend_from_slice(literal(p).as_bytes());
+        input.push(0);
+    }
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    // On a thread: git can fill its output pipes before it has read all input.
+    // A write error (git exited early) surfaces below as git's own error.
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = writer.join();
+    finish(out.status, &out.stdout, &out.stderr, false).map(|_| ())
+}
+
 // ---- write / network ops ----
 
 /// Stage paths into the index (`git add` — covers modified, deleted, untracked).
 pub fn stage(repo: &str, paths: &[String]) -> Result<(), String> {
-    git_owned(repo, &with_paths(&["add"], paths)).map(|_| ())
+    git_stdin_paths(repo, &["add"], paths)
 }
 
 /// Unstage paths, leaving worktree contents untouched. A staged rename is one
@@ -867,12 +891,14 @@ pub fn stage(repo: &str, paths: &[String]) -> Result<(), String> {
 pub fn unstage(repo: &str, paths: &[String]) -> Result<(), String> {
     let status = git(repo, &["status", "--porcelain=v1", "-z", "--untracked-files=no"])?;
     let mut all = paths.to_vec();
+    // Each staged rename has its own original, so dedupe only against the request.
+    let requested: HashSet<&str> = paths.iter().map(String::as_str).collect();
     for (new, orig) in parse_staged_rename_pairs(&status) {
-        if paths.contains(&new) && !all.contains(&orig) {
+        if requested.contains(new.as_str()) && !requested.contains(orig.as_str()) {
             all.push(orig);
         }
     }
-    git_owned(repo, &with_paths(&["restore", "--staged"], &all)).map(|_| ())
+    git_stdin_paths(repo, &["restore", "--staged"], &all)
 }
 
 /// Discard worktree changes. `untracked` files are removed from disk (`git clean`);
@@ -1413,5 +1439,29 @@ mod tests {
         let ws = parse_worktree_list(out);
         assert_eq!(ws.len(), 1);
         assert!(ws[0].is_main);
+    }
+
+    #[test]
+    fn stage_unstage_many_paths_via_stdin() {
+        let repo = scratch_repo("stdin-paths");
+        commit(&repo, "old.txt", "x", "base");
+        commit(&repo, "a*.txt", "x", "glob-looking name");
+        git(&repo, &["mv", "old.txt", "new.txt"]).unwrap(); // staged rename
+        // ~1.6 MB of pathspecs: past macOS's argv limit, so argv would fail with E2BIG.
+        let dir = std::path::Path::new(&repo);
+        let mut paths: Vec<String> = (0..16_000).map(|i| format!("{:0>90}.txt", i)).collect();
+        for p in &paths {
+            std::fs::write(dir.join(p), "").unwrap();
+        }
+        std::fs::write(dir.join("a*.txt"), "y").unwrap();
+        paths.push("a*.txt".into());
+
+        stage(&repo, &paths).unwrap();
+        assert_eq!(get_status(&repo).unwrap().staged.len(), 16_000 + 2); // + rename + a*
+
+        paths.push("new.txt".into());
+        unstage(&repo, &paths).unwrap();
+        let st = get_status(&repo).unwrap();
+        assert!(st.staged.is_empty(), "left staged: {:?}", st.staged.iter().take(3).map(|f| &f.path).collect::<Vec<_>>());
     }
 }
