@@ -232,6 +232,8 @@ pub async fn remove_repo(state: State<'_, AppState>, repo_id: String) -> Result<
     {
         let mut s = state.settings.lock().map_err(|e| e.to_string())?;
         s.repos.retain(|r| r.id != repo_id);
+        // A re-added repo (same path → same id) should come back pinned.
+        s.hidden_repo_ids.retain(|id| id != &repo_id);
         if s.active_repo_id.as_deref() == Some(repo_id.as_str()) {
             s.active_repo_id = s.repos.first().map(|r| r.id.clone());
         }

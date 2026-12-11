@@ -50,6 +50,10 @@ pub struct Settings {
     /// decorated desktop window). One window, four flags — see `apply_window_mode`.
     #[serde(default = "default_window_mode")]
     pub window_mode: String,
+    /// Repos unpinned from the header's project rail. Stored as the hidden set so
+    /// new repos show up by default and old config files need no migration.
+    #[serde(default)]
+    pub hidden_repo_ids: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -122,6 +126,7 @@ impl Settings {
             open_targets: default_open_targets(),
             default_open_target: default_open_target_id(),
             window_mode: default_window_mode(),
+            hidden_repo_ids: Vec::new(),
         }
     }
 }

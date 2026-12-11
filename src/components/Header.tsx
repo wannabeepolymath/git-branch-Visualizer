@@ -1,13 +1,58 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { fetchRepo, pullRepo, quitApp, type RepoInfo, type Settings } from "../lib/ipc";
+import {
+  fetchRepo,
+  getBranches,
+  getStatus,
+  pullRepo,
+  quitApp,
+  updateSettings,
+  type RepoInfo,
+  type Settings,
+} from "../lib/ipc";
 import { PromptPopover, useDismiss } from "./ContextMenu";
 
-function ChevronDownIcon() {
+function PlusIcon() {
   return (
-    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m6 9 6 6 6-6" />
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+      <path d="M12 5v14M5 12h14" />
     </svg>
   );
+}
+
+// Fixed hues (not theme tokens) so a project keeps its colour across themes.
+const MONO_COLORS = ["#8b8cf6", "#4ade80", "#fbbf24", "#f472b6", "#60a5fa", "#c4a2f5", "#fb923c", "#2dd4bf"];
+
+function Monogram({ repo, dim = false }: { repo: RepoInfo; dim?: boolean }) {
+  let h = 0;
+  for (const c of repo.id) h = (h * 31 + c.charCodeAt(0)) | 0;
+  const words = repo.name.split(/[-_. ]+/).filter(Boolean);
+  const text = (words.length > 1 ? words[0][0] + words[1][0] : repo.name.slice(0, 2)).toUpperCase();
+  return (
+    <span
+      className={`flex size-5 shrink-0 items-center justify-center rounded-[5px] text-[10px] font-bold text-[#0e1016] transition-opacity ${
+        dim ? "opacity-55 group-hover:opacity-100" : ""
+      }`}
+      style={{ background: MONO_COLORS[Math.abs(h) % MONO_COLORS.length] }}
+    >
+      {text}
+    </span>
+  );
+}
+
+interface RepoStat {
+  dirty: number; // changed paths in the main worktree
+  behind: number; // current branch vs its upstream
+  ahead: number;
+}
+
+function statLabel(st: RepoStat | undefined): string {
+  if (!st) return "";
+  const parts = [
+    st.dirty && `${st.dirty} changed`,
+    st.behind && `${st.behind} behind`,
+    st.ahead && `${st.ahead} ahead`,
+  ].filter(Boolean);
+  return parts.length ? ` — ${parts.join(", ")}` : "";
 }
 
 function RefreshIcon({ spinning }: { spinning: boolean }) {
@@ -158,6 +203,8 @@ export function Header({
   worktreeArg,
   commitSearch,
   onCommitSearch,
+  refreshKey,
+  onSettingsChange,
 }: {
   settings: Settings;
   activeRepo: RepoInfo | null;
@@ -174,6 +221,9 @@ export function Header({
   worktreeArg?: string;
   commitSearch: string;
   onCommitSearch: (q: string) => void;
+  /** Bumps on every app refresh (incl. window reopen); re-reads rail status. */
+  refreshKey: number;
+  onSettingsChange: (s: Settings) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -184,32 +234,49 @@ export function Header({
   const [fetching, setFetching] = useState(false);
   const [pulling, setPulling] = useState(false);
   const [quitConfirm, setQuitConfirm] = useState<{ x: number; y: number } | null>(null);
-  const switcherRef = useRef<HTMLDivElement>(null);
-  useDismiss(switcherRef, () => setOpen(false));
-  // Project tabs are opt-in (⌘/Ctrl-click in the menu). ponytail: session-only, not persisted.
-  const [tabIds, setTabIds] = useState<string[]>([]);
-  const tabs = tabIds.flatMap((id) => settings.repos.find((r) => r.id === id) ?? []);
-  // Drop tabs of removed repos so a re-added repo (same path id) doesn't come back as a tab.
+  const menuRef = useRef<HTMLDivElement>(null);
+  useDismiss(menuRef, () => setOpen(false));
+
+  // Project rail: every repo except the ones the user unpinned. The active repo
+  // always shows, even unpinned, so the bar says where you are.
+  const hidden = settings.hiddenRepoIds;
+  const rail = settings.repos.filter((r) => !hidden.includes(r.id) || r.id === activeRepo?.id);
+  const railKey = rail.map((r) => r.id).join("\n");
+  const [stats, setStats] = useState<Record<string, RepoStat>>({});
+  // ponytail: re-reads every rail repo (2 git calls each) on each refresh; fine for a
+  // handful of repos. If rails get long, re-read only the active repo on refresh.
   useEffect(() => {
-    setTabIds((ids) => {
-      const next = ids.filter((id) => settings.repos.some((r) => r.id === id));
-      return next.length === ids.length ? ids : next;
-    });
-  }, [settings.repos]);
-  // Bring the active tab into view on switch, when it's opened, or on return from settings.
-  const activeTabRef = useRef<HTMLSpanElement>(null);
-  const activeTabOpen = !!activeRepo && tabIds.includes(activeRepo.id);
-  useEffect(() => {
-    activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeRepo?.id, activeTabOpen, inSettings]);
-  const tabsRef = useRef<HTMLElement>(null);
-  const previousTabCount = useRef(0);
-  useEffect(() => {
-    if (tabs.length > previousTabCount.current) {
-      tabsRef.current?.lastElementChild?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    let dead = false;
+    for (const id of railKey.split("\n").filter(Boolean)) {
+      Promise.all([getStatus(id), getBranches(id)]).then(
+        ([st, bs]) => {
+          if (dead) return;
+          const cur = bs.find((b) => b.isCurrent && !b.isRemote);
+          const dirty = new Set([...st.staged, ...st.unstaged].map((f) => f.path)).size;
+          setStats((s) => ({ ...s, [id]: { dirty, behind: cur?.behind ?? 0, ahead: cur?.ahead ?? 0 } }));
+        },
+        () => {}, // a repo that vanished just shows no dot
+      );
     }
-    previousTabCount.current = tabs.length;
-  }, [tabs.length]);
+    return () => {
+      dead = true;
+    };
+  }, [railKey, refreshKey]);
+
+  const togglePin = (id: string) => {
+    const next = { ...settings, hiddenRepoIds: hidden.includes(id) ? hidden.filter((h) => h !== id) : [...hidden, id] };
+    onSettingsChange(next); // optimistic; the save is a disk flush
+    updateSettings(next).then(onSettingsChange, (e: unknown) => {
+      onToast(String(e));
+      onSettingsChange(settings);
+    });
+  };
+
+  // Bring the active project into view on switch or on return from settings.
+  const activeItemRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    activeItemRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeRepo?.id, inSettings]);
 
   const doFetch = () => {
     if (!activeRepo || fetching) return;
@@ -259,107 +326,101 @@ export function Header({
         </IconButton>
       )}
 
-      {!inSettings && (
-        // Not `relative`: the menu anchors to the header so it fits the narrow popover.
-        <div ref={switcherRef} className="min-w-0 shrink-[0.5]">
-        <button
-          className={`flex max-w-[180px] min-w-0 items-center gap-1.5 rounded px-1.5 py-1 text-[13px] font-medium hover:bg-hover ${focusRing}`}
-          aria-expanded={open}
-          title={activeRepo?.path}
-          onClick={() => setOpen((o) => !o)}
-        >
-          <span className="truncate">{activeRepo ? activeRepo.name : "No repository"}</span>
-          <span className="shrink-0 text-faint">
-            <ChevronDownIcon />
-          </span>
-        </button>
-        {open && (
-          <div className="absolute top-full left-2 z-50 mt-1 w-64 max-w-[calc(100%-1rem)] rounded-md border border-edge bg-panel py-1 shadow-xl shadow-black/20">
-            {settings.repos.length === 0 && (
-              <div className="px-3 py-1.5 text-[11px] text-faint">No repositories yet</div>
-            )}
-            {settings.repos.map((r) => (
+      {!inSettings && rail.length > 0 && (
+        <nav aria-label="Projects" className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+          {rail.map((r) => {
+            const active = r.id === activeRepo?.id;
+            const st = stats[r.id];
+            const dot = st?.dirty ? "bg-warn" : st?.behind ? "bg-accent" : null;
+            return (
               <button
                 key={r.id}
-                className="block w-full px-3 py-1.5 text-left hover:bg-hover"
-                onClick={(e) => {
-                  // ⌘/Ctrl-click opens a tab in the background and keeps the menu open.
-                  if (e.metaKey || e.ctrlKey) {
-                    setTabIds((ids) => (ids.includes(r.id) ? ids : [...ids, r.id]));
-                    return;
-                  }
-                  setOpen(false);
-                  if (r.id !== activeRepo?.id) onSwitchRepo(r.id);
+                ref={active ? activeItemRef : undefined}
+                aria-current={active ? "true" : undefined}
+                title={`${r.name}${statLabel(st)}\n${r.path}`}
+                className={`group relative flex h-[26px] shrink-0 items-center gap-1.5 rounded-md p-[3px] ${
+                  active ? "bg-panel2 pr-2 ring-1 ring-edge ring-inset" : "hover:bg-hover"
+                } ${focusRing}`}
+                onClick={() => {
+                  if (!active) onSwitchRepo(r.id);
                 }}
               >
-                <div
-                  className={`truncate text-[12px] ${
-                    r.id === activeRepo?.id
-                      ? "font-semibold text-accent"
-                      : "text-fg"
-                  }`}
-                >
-                  {r.name}
-                </div>
-                <div className="truncate text-[10px] text-faint">{r.path}</div>
+                <Monogram repo={r} dim={!active} />
+                {active && <span className="max-w-[110px] truncate text-[12px] font-semibold">{r.name}</span>}
+                {!active && dot && (
+                  <span className={`absolute top-0 left-[19px] size-[7px] rounded-full ring-2 ring-surface ${dot}`} />
+                )}
               </button>
-            ))}
-            <div className="my-1 border-t border-edge" />
-            <button
-              className="block w-full px-3 py-1.5 text-left text-[12px] text-accent hover:bg-hover"
-              onClick={() => {
-                setOpen(false);
-                onAddRepo();
-              }}
-            >
-              Add repository…
-            </button>
-            {settings.repos.length > 0 && (
-              <div className="px-3 pt-0.5 pb-1 text-[10px] text-faint">⌘/Ctrl-click to open a tab</div>
-            )}
-          </div>
-        )}
-        </div>
-      )}
-
-      {!inSettings && tabs.length > 0 && (
-        <nav
-          ref={tabsRef}
-          aria-label="Open projects"
-          className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]"
-        >
-          {tabs.map((r) => {
-            const active = r.id === activeRepo?.id;
-            return (
-              <span
-                key={r.id}
-                ref={active ? activeTabRef : undefined}
-                className={`flex shrink-0 items-center rounded text-[11px] font-medium ${
-                  active ? "bg-accent-soft text-accent" : "bg-panel2 text-muted"
-                }`}
-              >
-                <button
-                  aria-current={active ? "true" : undefined}
-                  title={r.path}
-                  className={`max-w-[120px] truncate rounded py-0.5 pr-1 pl-1.5 hover:text-fg ${focusRing}`}
-                  onClick={() => {
-                    if (!active) onSwitchRepo(r.id);
-                  }}
-                >
-                  {r.name}
-                </button>
-                <button
-                  aria-label={`Close ${r.name} tab`}
-                  title={`Close tab (${r.path})`}
-                  className={`rounded py-0.5 pr-1.5 pl-0.5 opacity-70 hover:opacity-100 ${focusRing}`}
-                  onClick={() => setTabIds((ids) => ids.filter((id) => id !== r.id))}
-                >
-                  ✕
-                </button>
-              </span>
             );
           })}
         </nav>
+      )}
+
+      {!inSettings && (
+        // Not `relative`: the menu anchors to the header so it fits the narrow popover.
+        <div ref={menuRef} className="shrink-0">
+          <button
+            aria-label="All projects"
+            title="All projects"
+            aria-expanded={open}
+            className={`flex size-[26px] items-center justify-center rounded-md border border-dashed border-edge text-faint hover:border-muted hover:text-fg ${focusRing}`}
+            onClick={() => setOpen((o) => !o)}
+          >
+            <PlusIcon />
+          </button>
+          {open && (
+            <div className="absolute top-full right-2 z-50 mt-1 w-64 max-w-[calc(100%-1rem)] rounded-md border border-edge bg-panel py-1 shadow-xl shadow-black/20">
+              <div className="px-3 pt-1 pb-0.5 text-[10px] tracking-wider text-faint uppercase">All projects</div>
+              {settings.repos.length === 0 && (
+                <div className="px-3 py-1.5 text-[11px] text-faint">No repositories yet</div>
+              )}
+              {settings.repos.map((r) => {
+                const pinned = !hidden.includes(r.id);
+                return (
+                  <div key={r.id} className="flex items-center gap-1 pr-2 hover:bg-hover">
+                    <button
+                      className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 text-left"
+                      title={r.path}
+                      onClick={() => {
+                        setOpen(false);
+                        if (r.id !== activeRepo?.id) onSwitchRepo(r.id);
+                      }}
+                    >
+                      <Monogram repo={r} />
+                      <span className="min-w-0">
+                        <span
+                          className={`block truncate text-[12px] ${
+                            r.id === activeRepo?.id ? "font-semibold text-accent" : "text-fg"
+                          }`}
+                        >
+                          {r.name}
+                        </span>
+                        <span className="block truncate text-[10px] text-faint">{r.path}</span>
+                      </span>
+                    </button>
+                    <button
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] text-faint hover:bg-hover hover:text-fg ${focusRing}`}
+                      aria-label={`${pinned ? "Unpin" : "Pin"} ${r.name}`}
+                      onClick={() => togglePin(r.id)}
+                    >
+                      {pinned ? "Unpin" : "Pin"}
+                    </button>
+                  </div>
+                );
+              })}
+              <div className="my-1 border-t border-edge" />
+              <button
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-accent hover:bg-hover"
+                onClick={() => {
+                  setOpen(false);
+                  onAddRepo();
+                }}
+              >
+                <PlusIcon /> Add repository…
+              </button>
+            </div>
+          )}
+        </div>
       )}
 
       <div data-tauri-drag-region="" className="h-full min-w-3 flex-1" />

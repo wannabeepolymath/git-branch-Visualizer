@@ -320,6 +320,8 @@ export default function App() {
         worktreeArg={worktreeArg}
         commitSearch={commitSearch}
         onCommitSearch={setCommitSearch}
+        refreshKey={refreshKey}
+        onSettingsChange={setSettings}
       />
       {view === "settings" ? (
         <SettingsView

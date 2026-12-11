@@ -95,6 +95,7 @@ export interface Settings {
   openTargets: OpenTarget[];
   defaultOpenTarget: string | null; // OpenTarget id used by the one-click ↗
   windowMode: WindowMode; // defaults: popover on macOS, window on Linux
+  hiddenRepoIds: string[]; // unpinned from the header's project rail
 }
 
 /**
