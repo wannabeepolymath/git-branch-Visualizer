@@ -60,7 +60,6 @@ export const BranchPane = memo(function BranchPane({
   onCompare,
   showRemoteDefault,
   newFrom,
-  onHide,
   inDialog = false,
   onToast,
   onChanged,
@@ -79,7 +78,6 @@ export const BranchPane = memo(function BranchPane({
   showRemoteDefault: boolean;
   /** Start point for "New branch" (the focused worktree's ref). */
   newFrom: string;
-  onHide: () => void;
   /** Rendered in the narrow-window Branches dialog rather than as the sidebar. */
   inDialog?: boolean;
   /** Unused here; changing it re-renders the list so relative times ("3h") stay
@@ -278,9 +276,6 @@ export const BranchPane = memo(function BranchPane({
             onClick={(e) => setPrompt({ x: e.clientX, y: e.clientY, kind: "create", branch: null })}
           >
             <Icon name="plus" size={16} />
-          </button>
-          <button className="ib sm" title="Hide branches" onClick={onHide}>
-            <Icon name="side" size={16} />
           </button>
         </div>
       )}

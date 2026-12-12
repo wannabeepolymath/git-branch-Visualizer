@@ -625,7 +625,6 @@ export default function App() {
                   onCompare={openCompare}
                   showRemoteDefault={settings.showRemoteBranches}
                   newFrom={focusedRef}
-                  onHide={toggleSidebar}
                   refreshKey={refreshKey}
                   onToast={show}
                   onChanged={refresh}
@@ -702,7 +701,6 @@ export default function App() {
             }}
             showRemoteDefault={settings.showRemoteBranches}
             newFrom={focusedRef}
-            onHide={() => setBranchesDialog(false)}
             inDialog
             refreshKey={refreshKey}
             onToast={show}

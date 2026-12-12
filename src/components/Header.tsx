@@ -371,6 +371,8 @@ export function Header({
 
   return (
     <header data-tauri-drag-region="" className="top">
+      {/* First and always shown, as before the restyle: the popover can end up off-screen. */}
+      <IconButton icon="recenter" label="Reset size & position" onClick={onResetWindow} />
       {inSettings && <IconButton icon="back" label="Back" onClick={onToggleSettings} />}
       {rail.length > 0 && (
         <nav
@@ -553,12 +555,6 @@ export function Header({
           <div className="divider wide" />
         </>
       )}
-      <IconButton
-        icon="reset"
-        label="Reset size & position"
-        className="wide"
-        onClick={onResetWindow}
-      />
       {inSettings && (
         <IconButton
           icon="power"
@@ -610,8 +606,11 @@ export function Header({
                     : []),
                 ]
               : []),
-            { label: "Reset size & position", divider: !!activeRepo, onClick: onResetWindow },
-            { label: inSettings ? "Close settings" : "Settings", onClick: onToggleSettings },
+            {
+              label: inSettings ? "Close settings" : "Settings",
+              divider: !!activeRepo,
+              onClick: onToggleSettings,
+            },
           ]}
         />
       )}

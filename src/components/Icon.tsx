@@ -41,6 +41,7 @@ const PATHS = {
   pinmark: "M6 3h12v18l-6-5-6 5Z",
   ellipsis: "M5 12h.01m6.99 0h.01m6.99 0h.01",
   reset: "M3 8h5V3M3 8a10 10 0 1 1 0 9",
+  recenter: "M5 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0M12 12h.01M12 2v3M12 19v3M2 12h3M19 12h3",
   filter: "M3 5h18M6 12h12M10 19h4",
   bin: "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-7 4v7m4-7v7",
   power: "M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04",
