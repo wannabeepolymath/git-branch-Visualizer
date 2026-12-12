@@ -66,8 +66,8 @@
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --mono: "SFMono-Regular", ui-monospace, Menlo, Consolas, "Liberation Mono", monospace;
   --app-font: var(--sans);
-  --pad: 18px;
-  --row: 35px;
+  --pad: 12px;
+  --row: 28px;
   color-scheme: dark;
 
   /* Aliases for the Tailwind tokens (@theme above). */

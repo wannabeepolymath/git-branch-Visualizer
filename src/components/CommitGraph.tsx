@@ -25,9 +25,9 @@ import { hueFor } from "./Header";
 import { Icon } from "./Icon";
 import { copyText } from "./Toast";
 
-// Row height matches the prototype's --row (35px); the virtual list needs it fixed.
-const ROW_H = 35;
-const LANE_W = 15;
+// Row height matches --row in index.css (28px); the virtual list needs it fixed.
+const ROW_H = 28;
+const LANE_W = 12;
 const OVERSCAN = 8;
 const MAX_RAIL_LANES = 8; // rail column stops growing past this; extra lanes clip
 
@@ -43,17 +43,20 @@ function sameCommits(a: CommitInfo[], b: CommitInfo[]): boolean {
 
 const railX = (lane: number) => 9 + lane * LANE_W;
 
-// Prototype geometry: a 36-unit-high viewBox stretched to the row, lanes 15 apart,
-// edges as cubic curves into and out of the node at y=18.
+// One viewBox unit per pixel, lanes LANE_W apart, edges as cubic curves into and
+// out of the node at mid-row (H = ROW_H, M = H/2).
+const H = ROW_H;
+const M = H / 2;
+
 function Rail({ row, railW }: { row: GraphRow; railW: number }) {
   const L = railX(row.lane);
   const paths: ReactNode[] = [];
   for (const j of row.passes)
-    paths.push(<path key={`p${j}`} d={`M${railX(j)} 0V36`} style={{ stroke: laneColor(j) }} />);
+    paths.push(<path key={`p${j}`} d={`M${railX(j)} 0V${H}`} style={{ stroke: laneColor(j) }} />);
   for (const j of row.ins) {
     const x = railX(j);
     paths.push(
-      <path key={`i${j}`} d={`M${x} 0C${x} 12 ${L} 6 ${L} 18`} style={{ stroke: laneColor(j) }} />,
+      <path key={`i${j}`} d={`M${x} 0C${x} ${H / 3} ${L} ${H / 6} ${L} ${M}`} style={{ stroke: laneColor(j) }} />,
     );
   }
   for (const j of row.outs) {
@@ -61,7 +64,7 @@ function Rail({ row, railW }: { row: GraphRow; railW: number }) {
     paths.push(
       <path
         key={`o${j}`}
-        d={`M${L} 18C${L} 30 ${x} 24 ${x} 36`}
+        d={`M${L} ${M}C${L} ${(H * 5) / 6} ${x} ${(H * 2) / 3} ${x} ${H}`}
         style={{ stroke: laneColor(j) }}
       />,
     );
@@ -73,16 +76,15 @@ function Rail({ row, railW }: { row: GraphRow; railW: number }) {
       className="rail"
       width={railW}
       height={ROW_H}
-      viewBox={`0 0 ${railW} 36`}
-      preserveAspectRatio="none"
+      viewBox={`0 0 ${railW} ${H}`}
       fill="none"
       strokeWidth={1.8}
     >
       {paths}
       <circle
         cx={L}
-        cy={18}
-        r={4.1}
+        cy={M}
+        r={3.6}
         style={{ stroke: c, fill: row.outs.length > 1 ? "var(--bg)" : c }}
       />
     </svg>
