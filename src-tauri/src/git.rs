@@ -1348,8 +1348,11 @@ pub fn remove_worktree(repo: &str, path: &str, delete_ignored: bool) -> Result<(
         return Err(format!("not a worktree path: {path}"));
     }
     if !delete_ignored {
-        let out = git(path, &["status", "--porcelain", "--ignored"]).unwrap_or_default();
-        let ignored: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix("!! ")).collect();
+        // Explicit -u: status.showUntrackedFiles=no would hide ignored files too.
+        // `normal` (not `all`) lists an ignored folder once, not every file in it.
+        // A failed check is an error: removing on a guess could delete .env files.
+        let out = git(path, &["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal"])?;
+        let ignored: Vec<&str> = out.split('\0').filter_map(|l| l.strip_prefix("!! ")).collect();
         if !ignored.is_empty() {
             return Err(format!("{IGNORED_FILES}{}", ignored.join(", ")));
         }
@@ -1877,6 +1880,26 @@ mod tests {
         assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         assert!(push_head(&repo).unwrap_err().contains("detached"));
+    }
+
+    #[test]
+    fn worktree_remove_preflight_ignores_untracked_config_and_fails_closed() {
+        let repo = scratch_repo("wt-preflight");
+        commit(&repo, ".gitignore", ".env\n", "base");
+        let wt = worktree_dir_for(&repo, "side").unwrap();
+        let _ = std::fs::remove_dir_all(&wt);
+        git(&repo, &["worktree", "add", "-q", "-b", "side", &wt]).unwrap();
+        git(&repo, &["config", "status.showUntrackedFiles", "no"]).unwrap();
+        std::fs::write(std::path::Path::new(&wt).join(".env"), "secret").unwrap();
+        let err = remove_worktree(&repo, &wt, false).unwrap_err();
+        assert_eq!(err, format!("{IGNORED_FILES}.env"));
+        assert!(std::path::Path::new(&wt).join(".env").exists());
+        // A preflight that can't run is an error, not "nothing ignored".
+        let plain = std::env::temp_dir().join("bv-git-test-wt-preflight-plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let err = remove_worktree(&repo, &plain.to_string_lossy(), false).unwrap_err();
+        assert!(err.contains("not a git repository"), "{err}");
+        remove_worktree(&repo, &wt, true).unwrap();
     }
 
     #[test]
