@@ -112,29 +112,33 @@ export function useSync(
   onChanged: () => void,
   onToast: (msg: string) => void,
 ) {
-  const [busy, setBusy] = useState<"fetch" | "pull" | "push" | null>(null);
-  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
-  const [prevRepo, setPrevRepo] = useState(repoId);
-  if (repoId !== prevRepo) {
-    setPrevRepo(repoId);
-    setFetchedAt(null);
-  }
-  const run = (kind: "fetch" | "pull" | "push", job: Promise<string>) => {
-    setBusy(kind);
+  // Both are tagged with the repo they belong to: a fetch started in one project
+  // must not show as busy, or as "fetched just now", in the next.
+  type Kind = "fetch" | "pull" | "push";
+  const [running, setRunning] = useState<{ repo: string; kind: Kind } | null>(null);
+  const [fetched, setFetched] = useState<{ repo: string; at: number } | null>(null);
+  const busy = running && running.repo === repoId ? running.kind : null;
+  const fetchedAt = fetched && fetched.repo === repoId ? fetched.at : null;
+  const repoRef = useRef(repoId);
+  repoRef.current = repoId;
+  const run = (repo: string, kind: Kind, job: Promise<string>) => {
+    const mine = { repo, kind };
+    setRunning(mine);
     job
       .then((msg) => {
-        onToast(msg);
+        if (repoRef.current === repo) onToast(msg); // news only where it happened
         onChanged();
       })
       .catch((e: unknown) => onToast(String(e)))
-      .finally(() => setBusy(null));
+      .finally(() => setRunning((cur) => (cur === mine ? null : cur)));
   };
   const doFetch = () => {
     if (!repoId || busy) return;
     run(
+      repoId,
       "fetch",
       fetchRepo(repoId).then((changed) => {
-        setFetchedAt(Date.now());
+        setFetched({ repo: repoId, at: Date.now() });
         return changed ? "Fetched" : "Everything up to date";
       }),
     );
@@ -142,6 +146,7 @@ export function useSync(
   const doPull = () => {
     if (!repoId || busy) return;
     run(
+      repoId,
       "pull",
       pullRepo(repoId, worktreeArg).then((pulled) => (pulled ? "Pulled" : "Already up to date")),
     );
@@ -151,6 +156,7 @@ export function useSync(
     if (!branch) return onToast("Check out a branch to push");
     const { name, upstream } = branch;
     run(
+      repoId,
       "push",
       pushBranch(repoId, name, upstream, !upstream, false).then(() =>
         upstream ? `Pushed ${name}` : `Published ${name}`,
@@ -242,7 +248,7 @@ export function Header({
   const [more, setMore] = useState<{ x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const closeMenu = useCallback(() => setOpen(null), []);
-  useDismiss(menuRef, closeMenu);
+  useDismiss(menuRef, closeMenu, open !== null);
 
   // Project rail: every repo except the ones the user unpinned. The active repo
   // always shows, even unpinned, so the bar says where you are.
@@ -319,12 +325,19 @@ export function Header({
       order = [...others.slice(0, slot), id, ...others.slice(slot)];
       setDragOrder(order);
     };
-    const up = () => {
+    const stop = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", stop);
       setDragOrder(null);
+    };
+    const up = () => {
+      stop();
       if (!order) return;
-      justDragged.current = true; // swallow the click that follows the release
+      // Swallow the click that follows the release — dispatched in this same task,
+      // and only if released over a project, so the flag can't outlive it.
+      justDragged.current = true;
+      setTimeout(() => (justDragged.current = false));
       const ids = [...order, ...settings.repos.map((r) => r.id).filter((x) => !order!.includes(x))];
       const prev = settings;
       onSettingsChange({
@@ -338,6 +351,7 @@ export function Header({
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", stop); // e.g. the window loses the pointer
   };
 
   // Bring the active project into view on switch or on return from settings.
@@ -383,11 +397,7 @@ export function Header({
                   setRailMenu({ x: e.clientX, y: e.clientY, repo: r });
                 }}
                 onClick={() => {
-                  if (justDragged.current) {
-                    justDragged.current = false;
-                    return;
-                  }
-                  if (!active) onSwitchRepo(r.id);
+                  if (!justDragged.current && !active) onSwitchRepo(r.id);
                 }}
               >
                 <Monogram repo={r} />
@@ -579,7 +589,13 @@ export function Header({
                   ...(sync.branch
                     ? [
                         {
-                          label: `${sync.branch.upstream ? "Push" : "Publish"} ${sync.branch.name}`,
+                          // The ↑N chip is hidden at these widths; say the count here.
+                          label: !sync.branch.upstream
+                            ? `Publish ${sync.branch.name}`
+                            : outgoing > 0
+                              ? `Push ${outgoing} commit${outgoing === 1 ? "" : "s"}`
+                              : `Push ${sync.branch.name}`,
+                          meta: sync.branch.upstream && outgoing > 0 ? sync.branch.name : undefined,
                           onClick: sync.doPush,
                         },
                       ]
