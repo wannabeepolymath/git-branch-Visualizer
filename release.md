@@ -2,7 +2,7 @@
 
 `bun run release` builds the universal macOS app on your Mac, signs it with your Developer ID certificate, has Apple notarize it, and staples the result. It then **replaces** the macOS files in the GitHub release for the current version (the version in `src-tauri/tauri.conf.json`). The GitHub Actions release workflow can't produce a notarized build, so this runs locally.
 
-It replaces exactly four assets: the `.dmg`, `Branch.Visualizer_universal.app.tar.gz` (the updater bundle), its `.sig`, and `latest.json`. In `latest.json` only the four `darwin-*` signatures change. The Linux files and the release notes stay as they are.
+It replaces exactly three assets: `Branch.Visualizer_universal.app.tar.gz` (the updater bundle), its `.sig`, and `latest.json`. It builds no DMG: Macs get the notarized build through Check for Updates, and the release's `.dmg` stays the unnotarized one from GitHub Actions. In `latest.json` only the four `darwin-*` signatures change. The Linux files and the release notes stay as they are.
 
 The script doesn't create tags or releases. See [Before you run it](#before-you-run-it).
 
@@ -16,7 +16,7 @@ The tag and its GitHub release must exist **before** `bun run release`. Otherwis
    V=$(jq -r .version src-tauri/tauri.conf.json)
    git tag -a "v$V" -m "Branch Visualizer v$V" && git push origin "v$V"
    ```
-3. **Make sure the GitHub release for that tag exists** and already has the `.dmg`, `Branch.Visualizer_universal.app.tar.gz`, its `.sig`, and `latest.json`. The tag push starts `.github/workflows/release.yml`, which builds every platform one after the other and publishes the release (about 20 minutes). Wait for it to finish; if it ran after this script, it would overwrite the notarized files. If Actions is unavailable, build and create it locally (see [Releasing a new version](#releasing-a-new-version)).
+3. **Make sure the GitHub release for that tag exists** and already has `Branch.Visualizer_universal.app.tar.gz`, its `.sig`, and `latest.json`. The tag push starts `.github/workflows/release.yml`, which builds every platform one after the other and publishes the release (about 20 minutes). Wait for it to finish; if it ran after this script, it would overwrite the notarized files. If Actions is unavailable, build and create it locally (see [Releasing a new version](#releasing-a-new-version)).
 4. **Confirm both exist:**
    ```sh
    git ls-remote --tags origin "v$V"
@@ -66,14 +66,13 @@ Optional overrides:
 
 It runs every `check` step, then:
 
-1. **Builds** the universal app with `tauri build`. The build signs it with the hardened runtime, notarizes it, staples it, and signs the updater tarball.
-2. **Notarizes and staples the DMG.**
-3. **Verifies** before uploading anything:
+1. **Builds** the universal app with `tauri build --bundles app` (no DMG). The build signs it with the hardened runtime, notarizes it, staples it, and signs the updater tarball.
+2. **Verifies** before uploading anything:
    - Gatekeeper reports `source=Notarized Developer ID` for the app.
-   - The stapled ticket validates on the app, on the DMG, and on the app inside the updater tarball.
-4. **Patches `latest.json`.** It downloads the live file and swaps in the new macOS signature. It aborts if anything other than signatures would change.
-5. **Uploads** the four files with `gh release upload --clobber`.
-6. **Confirms** the live `latest.json` carries the new signature. GitHub's cache can delay this by about a minute.
+   - The stapled ticket validates on the app and on the app inside the updater tarball.
+3. **Patches `latest.json`.** It downloads the live file and swaps in the new macOS signature. It aborts if anything other than signatures would change.
+4. **Uploads** the three files with `gh release upload --clobber`.
+5. **Confirms** the live `latest.json` carries the new signature. GitHub's cache can delay this by about a minute.
 
 The script stops at the first failure. Every check runs before the upload, so a failed run leaves the live release untouched.
 

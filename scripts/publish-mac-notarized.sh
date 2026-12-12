@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Build a signed + notarized universal macOS app, then replace the macOS files
-# (dmg, updater tarball + .sig, latest.json) in the existing GitHub release
-# for the current version. Linux assets and release notes are left untouched.
+# Build a signed + notarized universal macOS app, then replace the macOS updater
+# files (tarball + .sig, latest.json) in the existing GitHub release for the
+# current version. No DMG: Macs get this build through Check for Updates. The
+# release's DMG and Linux assets and its notes are left untouched.
 #
 # Export before running:
 #   APPLE_ID            Apple ID email
@@ -54,11 +55,9 @@ PRODUCT=$(jq -r .productName src-tauri/tauri.conf.json)
 TAG="v$VERSION"
 REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
 B=src-tauri/target/universal-apple-darwin/release/bundle
-DMG="$B/dmg/${PRODUCT}_${VERSION}_universal.dmg"
 APP="$B/macos/$PRODUCT.app"
 # GitHub turns spaces in asset names into dots.
 P=${PRODUCT// /.}
-DMG_ASSET="${P}_${VERSION}_universal.dmg"
 TGZ_ASSET="${P}_universal.app.tar.gz"
 
 step "Preflight: $REPO $TAG"
@@ -71,10 +70,10 @@ rustup target list --installed | grep -qx x86_64-apple-darwin || fail "run: rust
 ok "rust targets"
 gh auth status >/dev/null 2>&1 || fail "gh not logged in (gh auth login)"
 EXISTING=$(gh release view "$TAG" -R "$REPO" --json assets -q '.assets[].name') || fail "release $TAG not found"
-for a in "$DMG_ASSET" "$TGZ_ASSET" "$TGZ_ASSET.sig" latest.json; do
+for a in "$TGZ_ASSET" "$TGZ_ASSET.sig" latest.json; do
   grep -qxF "$a" <<<"$EXISTING" || fail "release $TAG has no asset named $a; refusing to add new ones"
 done
-ok "release $TAG has all 4 assets to replace"
+ok "release $TAG has all 3 assets to replace"
 # The workflow's two legs race on latest.json; the patch below only swaps existing
 # darwin signatures, so a file without them would ship with Macs never updating.
 gh release download "$TAG" -R "$REPO" -p latest.json -O - | jq -e '.platforms | has("darwin-aarch64")' >/dev/null \
@@ -92,17 +91,11 @@ fi
 
 step "Build, sign and notarize the app"
 rm -rf "$B"
-bun run tauri build --target universal-apple-darwin --config src-tauri/tauri.release.conf.json
-
-step "Notarize and staple the DMG"
-OUT=$(xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD" --wait)
-echo "$OUT"
-grep -q 'status: Accepted' <<<"$OUT" || { echo "DMG notarization not accepted (see 'xcrun notarytool log <id>')."; exit 1; }
-xcrun stapler staple "$DMG"
+# The .app bundle alone: it's what the updater tarball is made from.
+bun run tauri build --target universal-apple-darwin --bundles app --config src-tauri/tauri.release.conf.json
 
 A=$(mktemp -d /tmp/bv-notarized.XXXXXX)
 trap 'rm -rf "$A"' EXIT
-cp "$DMG" "$A/$DMG_ASSET"
 cp "$APP.tar.gz" "$A/$TGZ_ASSET"
 cp "$APP.tar.gz.sig" "$A/$TGZ_ASSET.sig"
 
@@ -111,7 +104,6 @@ OUT=$(spctl -a -vvv -t exec "$APP" 2>&1) || true
 echo "$OUT"
 grep -q 'source=Notarized Developer ID' <<<"$OUT" || { echo "App is not notarized."; exit 1; }
 xcrun stapler validate "$APP"
-xcrun stapler validate "$A/$DMG_ASSET"
 mkdir "$A/x" && tar -xzf "$A/$TGZ_ASSET" -C "$A/x"
 xcrun stapler validate "$A/x/$PRODUCT.app"   # the app inside the updater tarball
 
@@ -126,7 +118,7 @@ diff <(jq -S 'del(.platforms[].signature)' "$A/old/latest.json") \
 
 step "Upload to $TAG"
 gh release upload "$TAG" -R "$REPO" --clobber \
-  "$A/$DMG_ASSET" "$A/$TGZ_ASSET" "$A/$TGZ_ASSET.sig" "$A/latest.json"
+  "$A/$TGZ_ASSET" "$A/$TGZ_ASSET.sig" "$A/latest.json"
 
 step "Confirm live"
 LIVE=""
