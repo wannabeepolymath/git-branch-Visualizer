@@ -402,9 +402,11 @@ pub fn parse_status_porcelain(out: &str) -> WorkingStatus {
     WorkingStatus { staged, unstaged }
 }
 
-/// Staged rename/copy pairs from `git status --porcelain=v1 -z` as (new, original).
+/// Staged rename pairs from `git status --porcelain=v1 -z` as (new, original).
 /// The frontend only ever sees the new path, but `git restore --staged <new>` alone
 /// leaves the original staged as a deletion — both sides have to be restored.
+/// Copies are not paired: their source is unchanged by the copy, and restoring
+/// it would unstage the source's own edits.
 pub fn parse_staged_rename_pairs(out: &str) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
     let mut entries = out.split('\u{0}');
@@ -415,7 +417,7 @@ pub fn parse_staged_rename_pairs(out: &str) -> Vec<(String, String)> {
         let (x, y) = (entry.as_bytes()[0] as char, entry.as_bytes()[1] as char);
         if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
             let Some(orig) = entries.next() else { break };
-            if x == 'R' || x == 'C' {
+            if x == 'R' {
                 pairs.push((entry[3..].to_string(), orig.to_string()));
             }
         }
@@ -974,6 +976,11 @@ pub fn unstage(repo: &str, paths: &[String]) -> Result<(), String> {
             all.push(orig);
         }
     }
+    // Before the first commit there's no HEAD to restore from: drop the entries
+    // (-f: `rm` otherwise refuses a file edited again since it was staged).
+    if git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+        return git_stdin_paths(repo, &["rm", "--cached", "-q", "-f", "--ignore-unmatch"], &all);
+    }
     git_stdin_paths(repo, &["restore", "--staged"], &all)
 }
 
@@ -1477,15 +1484,9 @@ mod tests {
 
     #[test]
     fn staged_rename_pairs_extracted() {
-        // staged rename + staged copy + a plain modify (no pair), NUL-separated
+        // staged rename + staged copy (not paired) + a plain modify, NUL-separated
         let out = "R  dst.rs\u{0}src.rs\u{0}C  copy.rs\u{0}orig.rs\u{0}M  ok.rs\u{0}";
-        assert_eq!(
-            parse_staged_rename_pairs(out),
-            vec![
-                ("dst.rs".to_string(), "src.rs".to_string()),
-                ("copy.rs".to_string(), "orig.rs".to_string()),
-            ]
-        );
+        assert_eq!(parse_staged_rename_pairs(out), vec![("dst.rs".to_string(), "src.rs".to_string())]);
         // a worktree-side rename is not a staged pair, but still consumes its
         // original path so the following entry is not misread
         let out = " R wt-dst.rs\u{0}wt-src.rs\u{0}M  after.rs\u{0}";
@@ -1880,6 +1881,39 @@ mod tests {
         assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         assert!(push_head(&repo).unwrap_err().contains("detached"));
+    }
+
+    #[test]
+    fn unstage_works_before_the_first_commit() {
+        let repo = scratch_repo("unstage-unborn");
+        let dir = std::path::Path::new(&repo);
+        for f in ["a", "b", "c[1]"] {
+            std::fs::write(dir.join(f), "1").unwrap();
+        }
+        stage(&repo, &["a".into(), "b".into(), "c[1]".into()]).unwrap();
+        std::fs::write(dir.join("a"), "2").unwrap(); // staged and then edited again
+        unstage(&repo, &["a".into(), "c[1]".into()]).unwrap();
+        let st = get_status(&repo).unwrap();
+        assert_eq!(st.staged.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(std::fs::read_to_string(dir.join("a")).unwrap(), "2", "worktree untouched");
+    }
+
+    #[test]
+    fn unstaging_a_copy_keeps_the_sources_own_changes() {
+        let repo = scratch_repo("unstage-copy");
+        let body: String = (1..=30).map(|i| format!("{i}\n")).collect();
+        commit(&repo, "src.txt", &body, "base");
+        git(&repo, &["config", "status.renames", "copies"]).unwrap();
+        let dir = std::path::Path::new(&repo);
+        std::fs::write(dir.join("copy.txt"), &body).unwrap();
+        std::fs::write(dir.join("src.txt"), format!("{body}edit\n")).unwrap();
+        stage(&repo, &["copy.txt".into(), "src.txt".into()]).unwrap();
+        let staged = || -> Vec<(String, String)> {
+            get_status(&repo).unwrap().staged.into_iter().map(|f| (f.status, f.path)).collect()
+        };
+        assert_eq!(staged(), [("C".into(), "copy.txt".into()), ("M".into(), "src.txt".into())]);
+        unstage(&repo, &["copy.txt".into()]).unwrap();
+        assert_eq!(staged(), [("M".to_string(), "src.txt".to_string())]);
     }
 
     #[test]
