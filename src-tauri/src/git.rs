@@ -979,7 +979,22 @@ pub fn unstage(repo: &str, paths: &[String]) -> Result<(), String> {
 
 /// Discard worktree changes. `untracked` files are removed from disk (`git clean`);
 /// tracked files are reverted to their index contents (`git restore`). Destructive.
+/// A tracked file since replaced by a non-empty folder is refused: restoring it
+/// would delete everything in the folder, untracked and ignored files included.
+/// (A submodule's folder, which has its own .git, restores as a no-op.)
 pub fn discard(repo: &str, paths: &[String], untracked: bool) -> Result<(), String> {
+    if !untracked {
+        let root = std::path::Path::new(repo);
+        let is_folder = |p: &String| {
+            let d = root.join(p);
+            d.symlink_metadata().is_ok_and(|m| m.is_dir())
+                && !d.join(".git").exists()
+                && std::fs::read_dir(&d).is_ok_and(|mut r| r.next().is_some())
+        };
+        if let Some(p) = paths.iter().find(|p| is_folder(p)) {
+            return Err(format!("{p} is now a folder with files in it; discarding would delete them"));
+        }
+    }
     let head: &[&str] = if untracked { &["clean", "-f"] } else { &["restore"] };
     git_owned(repo, &with_paths(head, paths)).map(|_| ())
 }
@@ -1862,6 +1877,25 @@ mod tests {
         assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         assert!(push_head(&repo).unwrap_err().contains("detached"));
+    }
+
+    #[test]
+    fn discard_refuses_a_file_that_became_a_folder() {
+        let repo = scratch_repo("discard-dir");
+        commit(&repo, "config", "cfg", "base");
+        commit(&repo, ".gitignore", "*.log\n", "ignore logs");
+        let dir = std::path::Path::new(&repo).join("config");
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("local.txt"), "keep").unwrap();
+        std::fs::write(dir.join("a.log"), "keep").unwrap();
+        let err = discard(&repo, &["config".into()], false).unwrap_err();
+        assert!(err.contains("folder"), "{err}");
+        assert!(dir.join("local.txt").exists() && dir.join("a.log").exists());
+        // An ordinary deleted file still restores.
+        std::fs::remove_file(std::path::Path::new(&repo).join(".gitignore")).unwrap();
+        discard(&repo, &[".gitignore".into()], false).unwrap();
+        assert!(std::path::Path::new(&repo).join(".gitignore").is_file());
     }
 
     #[test]
