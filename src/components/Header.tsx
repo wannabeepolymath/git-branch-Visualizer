@@ -183,10 +183,11 @@ export function useBranchMenu(
   onChanged: () => void,
   onToast: (msg: string) => void,
 ) {
-  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const [at, setAt] = useState<{ x: number; y: number; el: HTMLElement } | null>(null);
   const open = (e: MouseEvent<HTMLElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    setAt({ x: r.left, y: r.bottom + 4 });
+    const el = e.currentTarget;
+    const r = el.getBoundingClientRect();
+    setAt((cur) => (cur?.el === el ? null : { x: r.left, y: r.bottom + 4, el }));
   };
   const items: MenuItem[] = branches
     .filter((b) => !b.isRemote)
@@ -203,7 +204,9 @@ export function useBranchMenu(
           .catch((err: unknown) => onToast(String(err)));
       },
     }));
-  const menu = at && <ContextMenu x={at.x} y={at.y} items={items} onClose={() => setAt(null)} />;
+  const menu = at && (
+    <ContextMenu x={at.x} y={at.y} items={items} anchor={at.el} onClose={() => setAt(null)} />
+  );
   return { open, menu };
 }
 
@@ -245,7 +248,7 @@ export function Header({
 }) {
   const [open, setOpen] = useState<{ x: number; y: number } | null>(null);
   const [quitConfirm, setQuitConfirm] = useState<{ x: number; y: number } | null>(null);
-  const [more, setMore] = useState<{ x: number; y: number } | null>(null);
+  const [more, setMore] = useState<{ x: number; y: number; el: HTMLElement } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const closeMenu = useCallback(() => setOpen(null), []);
   useDismiss(menuRef, closeMenu, open !== null);
@@ -573,13 +576,18 @@ export function Header({
         icon="ellipsis"
         label="More actions"
         className="only-medium"
-        onClick={(e) => setMore(at(e))}
+        onClick={(e) => {
+          const el = e.currentTarget;
+          const pos = at(e);
+          setMore((m) => (m ? null : { ...pos, el }));
+        }}
       />
 
       {more && (
         <ContextMenu
           x={more.x}
           y={more.y}
+          anchor={more.el}
           onClose={() => setMore(null)}
           items={[
             ...(activeRepo

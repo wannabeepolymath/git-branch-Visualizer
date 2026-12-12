@@ -141,7 +141,7 @@ export default function App() {
   const branchLabel = focusedBranch ?? (focusedTree ? focusedTree.head.slice(0, 7) : null);
   const sync = useSync(repoId, worktreeArg, focusedBranchInfo, refresh, show);
   const branchMenu = useBranchMenu(repoId, branches, focusedBranch, worktreeArg, refresh, show);
-  const [openIn, setOpenIn] = useState<{ x: number; y: number } | null>(null);
+  const [openIn, setOpenIn] = useState<{ x: number; y: number; el: HTMLElement } | null>(null);
   const reviews = useReviews(repoId, refreshKey, show);
   const { mark: markReviewed } = reviews;
   const markFocusedReviewed = useCallback(
@@ -532,8 +532,9 @@ export default function App() {
               className="btn not-small"
               title="Open worktree in…"
               onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                setOpenIn({ x: r.right - 232, y: r.bottom + 4 });
+                const el = e.currentTarget;
+                const r = el.getBoundingClientRect();
+                setOpenIn((o) => (o ? null : { x: r.right - 232, y: r.bottom + 4, el }));
               }}
             >
               <Icon name="terminal" size={15} />
@@ -713,6 +714,7 @@ export default function App() {
         <ContextMenu
           x={openIn.x}
           y={openIn.y}
+          anchor={openIn.el}
           onClose={() => setOpenIn(null)}
           items={settings.openTargets.map((t) => ({
             label: t.name,

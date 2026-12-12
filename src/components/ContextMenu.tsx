@@ -54,21 +54,30 @@ export function useEscape(onEscape: () => boolean | void, active = true): void {
   }, [active]);
 }
 
-/** Close on Escape (topmost layer only) or on mousedown outside `ref`. */
+/**
+ * Close on Escape (topmost layer only) or on mousedown outside `ref`. A press on
+ * `anchor` (the button that opened it) is left to that button's click to toggle.
+ */
 export function useDismiss(
   ref: RefObject<HTMLElement | null>,
   onClose: () => void,
   active = true,
+  anchor?: Element | null,
 ): void {
   useEscape(onClose, active);
   useEffect(() => {
     if (!active) return;
     const onDown = (e: MouseEvent) => {
-      if (ref.current && e.target instanceof Node && !ref.current.contains(e.target)) onClose();
+      const t = e.target;
+      if (!ref.current || !(t instanceof Node) || ref.current.contains(t) || anchor?.contains(t))
+        return;
+      onClose();
     };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
-  }, [ref, onClose, active]);
+    // Capture phase: Tauri's drag-region script stops mousedown propagation on the
+    // header's empty space, so a bubbling listener never hears those presses.
+    window.addEventListener("mousedown", onDown, true);
+    return () => window.removeEventListener("mousedown", onDown, true);
+  }, [ref, onClose, active, anchor]);
 }
 
 /** Fixed-position popup clamped to the viewport, dismissed on click-away/Escape. */
@@ -77,17 +86,19 @@ function Popup({
   y,
   w,
   onClose,
+  anchor,
   children,
 }: {
   x: number;
   y: number;
   w: number;
   onClose: () => void;
+  anchor?: Element | null;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [h, setH] = useState(0);
-  useDismiss(ref, onClose);
+  useDismiss(ref, onClose, true, anchor);
   useLayoutEffect(() => {
     if (ref.current) setH(ref.current.offsetHeight);
   }, [children]);
@@ -105,14 +116,17 @@ export function ContextMenu({
   y,
   items,
   onClose,
+  anchor,
 }: {
   x: number;
   y: number;
   items: MenuItem[];
   onClose: () => void;
+  /** The button that opened the menu; clicking it again should close it. */
+  anchor?: Element | null;
 }) {
   return (
-    <Popup x={x} y={y} w={232} onClose={onClose}>
+    <Popup x={x} y={y} w={232} onClose={onClose} anchor={anchor}>
       {items.map((it) => (
         <div key={it.label}>
           {it.divider && <div className="menuLine" />}
