@@ -16,14 +16,14 @@ The tag and its GitHub release must exist **before** `bun run release`. Otherwis
    V=$(jq -r .version src-tauri/tauri.conf.json)
    git tag -a "v$V" -m "Branch Visualizer v$V" && git push origin "v$V"
    ```
-3. **Make sure the GitHub release for that tag exists** and already has the `.dmg`, `Branch.Visualizer_universal.app.tar.gz`, its `.sig`, and `latest.json`. The tag push starts `.github/workflows/release.yml`, which builds every platform and publishes the release (about 10 minutes). Wait for it to finish; if it ran after this script, it would overwrite the notarized files. If Actions is unavailable, build and create it locally (see [Releasing a new version](#releasing-a-new-version)).
+3. **Make sure the GitHub release for that tag exists** and already has the `.dmg`, `Branch.Visualizer_universal.app.tar.gz`, its `.sig`, and `latest.json`. The tag push starts `.github/workflows/release.yml`, which builds every platform one after the other and publishes the release (about 20 minutes). Wait for it to finish; if it ran after this script, it would overwrite the notarized files. If Actions is unavailable, build and create it locally (see [Releasing a new version](#releasing-a-new-version)).
 4. **Confirm both exist:**
    ```sh
    git ls-remote --tags origin "v$V"
    gh release view "v$V" --json assets -q '.assets[].name'
    gh release download "v$V" -p latest.json -O - | jq -c '.platforms | keys'
    ```
-   `latest.json` must list the four `darwin-*` keys as well as the `linux-*` ones. The workflow's two legs race to write it, and v1.4.0 shipped with the macOS entries missing, so Macs were never offered the update. If they're missing, see [latest.json is missing the macOS entries](#troubleshooting).
+   `latest.json` must list the four `darwin-*` keys as well as the `linux-*` ones. The workflow's two legs used to run in parallel and race to write it; v1.4.0 shipped with the macOS entries missing, so Macs were never offered the update. If they're missing, see [latest.json is missing the macOS entries](#troubleshooting).
 
 `bun run release check` also checks all of this.
 

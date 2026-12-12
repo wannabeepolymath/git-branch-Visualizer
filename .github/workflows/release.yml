@@ -6,8 +6,10 @@ name: Release
 #
 # Both matrix legs publish to the same tagName, so they share one release.
 # tauri-action re-reads latest.json off that release and merges its own platform
-# entries into it (with retries for the race), so the file ends up holding both
-# the darwin and linux-x86_64 entries rather than whichever leg finished last.
+# entries into it, so the file ends up holding both the darwin and linux entries.
+# That only holds if the legs run one after the other: in parallel, both looked
+# for the draft before either made it, and v1.5.0 got two releases (Mac files in
+# a hidden duplicate draft); v1.4.0's latest.json lost its darwin entries.
 #
 # The release is created as a draft and published by the final job only once
 # both legs succeed. Otherwise the first leg to finish makes it "latest", and
@@ -24,6 +26,9 @@ jobs:
       # One platform failing shouldn't cancel the other: finishing a release by
       # re-running a single leg beats rebuilding both.
       fail-fast: false
+      # ponytail: serial legs (~2x wall time) instead of a pre-create-draft job;
+      # see the race note at the top.
+      max-parallel: 1
       matrix:
         include:
           - platform: macos-latest
