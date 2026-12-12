@@ -842,26 +842,46 @@ pub fn diff_file(repo: &str, path: &str, staged: bool, untracked: bool) -> Resul
     if untracked {
         return git_capped(repo, &["diff", "--no-index", "--", "/dev/null", path], true);
     }
-    let mut args = vec!["diff"];
-    if staged {
-        args.push("--cached");
+    if !staged {
+        return git_capped(repo, &["diff", "--", &literal(path)], false);
     }
-    let spec = literal(path);
-    args.push("--");
-    args.push(&spec);
-    git_capped(repo, &args, false)
+    let names = git(repo, &["diff", "--cached", "--name-status", "-z", "-M"])?;
+    diff_paths(repo, &["diff", "--cached", "-M"], &names, path)
 }
 
 /// Unified diff for one path as changed by a commit (vs its first parent).
 /// `git show` handles root commits (no parent) for free; first-parent keeps
 /// merge diffs consistent with the file list from `get_commit`.
 pub fn diff_commit_file(repo: &str, hash: &str, path: &str) -> Result<String, String> {
-    let spec = literal(path);
-    git_capped(
-        repo,
-        &["show", "--format=", "--diff-merges=first-parent", hash, "--", &spec],
-        false,
-    )
+    let show = ["show", "--format=", "--diff-merges=first-parent", "-M", hash];
+    let names = git(repo, &[&show[..], &["--name-status", "-z"]].concat())?;
+    diff_paths(repo, &show, &names, path)
+}
+
+/// `git <head> -- <path>` capped, with the file's old path added when `names`
+/// (`--name-status -z -M` of the same diff) shows a rename: filtered by the new
+/// path alone, git shows a pure rename as a whole-file addition.
+fn diff_paths(repo: &str, head: &[&str], names: &str, path: &str) -> Result<String, String> {
+    let mut args = with_paths(head, &[path.to_string()]);
+    if let Some(old) = renamed_from(names, path) {
+        args.push(literal(&old));
+    }
+    git_capped(repo, &args.iter().map(String::as_str).collect::<Vec<_>>(), false)
+}
+
+/// The old path of `path` if `names` (`--name-status -z`) lists it as renamed.
+fn renamed_from(names: &str, path: &str) -> Option<String> {
+    let mut it = names.split('\0').filter(|t| !t.is_empty());
+    while let Some(st) = it.next() {
+        let old = it.next()?;
+        if st.starts_with('R') || st.starts_with('C') {
+            let new = it.next()?;
+            if st.starts_with('R') && new == path {
+                return Some(old.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Wrap a path as an exact pathspec. `--` only stops option parsing — git still
@@ -1194,14 +1214,13 @@ pub fn compare(repo: &str, base: &str, head: &str) -> Result<Comparison, String>
 }
 
 /// One file's diff in `base...head`.
-// ponytail: filtered by the new path only, so a renamed file diffs as an add;
-// pass the old path too (from name-status) if that matters.
 pub fn diff_range_file(repo: &str, base: &str, head: &str, path: &str) -> Result<String, String> {
     let (base, head) = (branch_first(repo, base), branch_first(repo, head));
     verify_ref(repo, &base)?;
     verify_ref(repo, &head)?;
-    let spec = literal(path);
-    git_capped(repo, &["diff", &format!("{base}...{head}"), "--", &spec], false)
+    let sym = format!("{base}...{head}");
+    let names = git(repo, &["diff", "--name-status", "-z", "-M", &sym, "--"])?;
+    diff_paths(repo, &["diff", "-M", &sym], &names, path)
 }
 
 // ---- review checkpoints ----
@@ -1848,6 +1867,20 @@ mod tests {
         assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         assert!(push_head(&repo).unwrap_err().contains("detached"));
+    }
+
+    #[test]
+    fn renamed_file_diffs_pair_old_and_new_path() {
+        let repo = scratch_repo("rename-diff");
+        let body: String = (1..=20).map(|i| format!("{i}\n")).collect();
+        commit(&repo, "old.txt", &body, "base");
+        let base = git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        git(&repo, &["mv", "old.txt", "new.txt"]).unwrap();
+        let is_rename = |d: String| d.contains("rename from old.txt") && !d.contains("new file mode");
+        assert!(is_rename(diff_file(&repo, "new.txt", true, false).unwrap()), "staged");
+        git(&repo, &["commit", "-q", "-m", "move"]).unwrap();
+        assert!(is_rename(diff_commit_file(&repo, "HEAD", "new.txt").unwrap()), "commit");
+        assert!(is_rename(diff_range_file(&repo, &base, "main", "new.txt").unwrap()), "range");
     }
 
     #[test]
