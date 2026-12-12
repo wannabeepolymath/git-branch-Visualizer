@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -19,22 +20,55 @@ export interface MenuItem {
   onClick: () => void;
 }
 
-/** Close on Escape or on mousedown outside `ref`. */
-export function useDismiss(ref: RefObject<HTMLElement | null>, onClose: () => void): void {
+// Open layers' Escape handlers, topmost (latest opened) last. One capture-phase
+// listener gives Escape to the topmost layer only, so a diff dialog over the
+// inspector closes alone. A handler returning false passes Escape down.
+const escLayers: (() => boolean | void)[] = [];
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key !== "Escape" || e.isComposing) return;
+    for (let i = escLayers.length - 1; i >= 0; i--) {
+      if (escLayers[i]() !== false) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        return;
+      }
+    }
+  },
+  true,
+);
+
+/** Make the caller an Escape layer while `active`; it stacks above earlier ones. */
+export function useEscape(onEscape: () => boolean | void, active = true): void {
+  const latest = useRef(onEscape);
+  latest.current = onEscape;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+    if (!active) return;
+    // A fixed wrapper, so a re-render (new onEscape) doesn't move the layer.
+    const h = () => latest.current();
+    escLayers.push(h);
+    return () => {
+      escLayers.splice(escLayers.indexOf(h), 1);
     };
+  }, [active]);
+}
+
+/** Close on Escape (topmost layer only) or on mousedown outside `ref`. */
+export function useDismiss(
+  ref: RefObject<HTMLElement | null>,
+  onClose: () => void,
+  active = true,
+): void {
+  useEscape(onClose, active);
+  useEffect(() => {
+    if (!active) return;
     const onDown = (e: MouseEvent) => {
       if (ref.current && e.target instanceof Node && !ref.current.contains(e.target)) onClose();
     };
-    window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onDown);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("mousedown", onDown);
-    };
-  }, [ref, onClose]);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [ref, onClose, active]);
 }
 
 /** Fixed-position popup clamped to the viewport, dismissed on click-away/Escape. */
@@ -196,12 +230,30 @@ export function Dialog({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   useDismiss(ref, onClose);
+  // Focus moves into the dialog (unless a child autofocused) and back on close.
+  useEffect(() => {
+    const before = document.activeElement;
+    if (!ref.current?.contains(document.activeElement)) ref.current?.focus();
+    return () => {
+      if (before instanceof HTMLElement && before.isConnected) before.focus();
+    };
+  }, []);
   return createPortal(
     <div className="overlay">
-      <div ref={ref} role="dialog" aria-modal="true" className={`dialog ${big ? "big" : ""}`}>
+      <div
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className={`dialog outline-none ${big ? "big" : ""}`}
+      >
         <div className="bar rule">
-          <h2 className="ellipsis">{title}</h2>
+          <h2 id={titleId} className="ellipsis">
+            {title}
+          </h2>
           <button className="ib sm" aria-label="Close" title="Close" onClick={onClose}>
             <Icon name="x" size={15} />
           </button>

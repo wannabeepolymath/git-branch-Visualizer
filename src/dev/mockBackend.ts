@@ -217,6 +217,27 @@ mockIPC(
       case "update_settings":
         settings = a.settings as Settings;
         return settings;
+      case "reorder_repos": {
+        const ids = a.repoIds as string[];
+        const rank = (id: string) => (ids.includes(id) ? ids.indexOf(id) : ids.length);
+        settings = {
+          ...settings,
+          repos: [...settings.repos].sort((x, y) => rank(x.id) - rank(y.id)),
+        };
+        return settings;
+      }
+      case "remove_repo": {
+        const left = settings.repos.filter((r) => r.id !== a.repoId);
+        const activeRepoId =
+          settings.activeRepoId === a.repoId ? (left[0]?.id ?? null) : settings.activeRepoId;
+        settings = { ...settings, repos: left, activeRepoId };
+        return settings;
+      }
+      case "outgoing_commits":
+        // feat/reviews is 2 ahead of origin/feat/reviews: its two newest commits.
+        return a.repoId === "bv" && a.branch === "feat/reviews"
+          ? commits.slice(0, 2).map((x) => x.hash)
+          : [];
       case "set_active_repo":
         settings = { ...settings, activeRepoId: a.repoId as string };
         return settings;

@@ -12,6 +12,7 @@ import {
 import { relTime } from "../lib/relTime";
 import { ContextMenu, PromptPopover, type MenuItem } from "./ContextMenu";
 import { Icon } from "./Icon";
+import { copyText } from "./Toast";
 
 type PromptKind = "new" | "rename" | "delete" | "force-push" | "create";
 
@@ -207,10 +208,7 @@ export const BranchPane = memo(function BranchPane({
       });
     items.push({
       label: "Copy name",
-      onClick: () => {
-        void navigator.clipboard.writeText(b.name);
-        onToast("Name copied");
-      },
+      onClick: () => copyText(b.name, "Name copied", onToast),
     });
     return items;
   };
@@ -326,7 +324,11 @@ export const BranchPane = memo(function BranchPane({
         >
           {remote.length === 0 ? (
             <p className="hint" style={{ padding: "2px 10px" }}>
-              {f ? "No matches" : "No remote branches"}
+              {f
+                ? "No matches"
+                : showRemoteDefault
+                  ? "No remote branches"
+                  : "Hidden — turn on “Show remote branches” in Settings"}
             </p>
           ) : (
             remote.map(row)
