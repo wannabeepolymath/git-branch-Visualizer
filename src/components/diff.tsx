@@ -37,6 +37,7 @@ export function FileRow({
   stat,
   actions,
   actionsVisible,
+  statusLast,
   onToggleDiff,
 }: {
   f: FileChange;
@@ -45,14 +46,17 @@ export function FileRow({
   stat?: ReactNode;
   actions?: ReactNode;
   actionsVisible?: boolean; // keep actions shown even without hover (confirm armed)
+  /** Status letter at the row's end, after the actions (the Changes list). */
+  statusLast?: boolean;
   onToggleDiff?: () => void;
 }) {
   const parts = f.path.split("/");
   const name = parts.pop();
+  const letter = <span className={`fstatus ${statusColor(f.status)}`}>{f.status.charAt(0)}</span>;
   return (
     <div className={`file-row group ${selected ? "selected" : ""}`}>
       <button className="grow" title={f.path} aria-label={f.path} onClick={onToggleDiff}>
-        <span className={`fstatus ${statusColor(f.status)}`}>{f.status.charAt(0)}</span>
+        {!statusLast && letter}
         <span className="path ellipsis">
           {name} <span className="directory">{parts.join("/")}</span>
         </span>
@@ -60,13 +64,18 @@ export function FileRow({
       </button>
       {actions && (
         <span
-          className={`flex shrink-0 items-center gap-0.5 ${
-            actionsVisible ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+          className={`shrink-0 items-center gap-0.5 ${
+            actionsVisible
+              ? "flex"
+              : statusLast // out of the layout while hidden, so the name gets the width
+                ? "hidden group-hover:flex group-focus-within:flex"
+                : "flex opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
           }`}
         >
           {actions}
         </span>
       )}
+      {statusLast && letter}
     </div>
   );
 }

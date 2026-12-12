@@ -240,8 +240,24 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
 .endpoint { max-width:24cqw; min-width:0; justify-content:space-between; padding:0 10px }
 .tabline { gap:18px; height:34px; align-items:center }
 .block { display:block }
-.fileside { width:310px; padding-top:4px }
+.fileside { width:310px }
 .fileside .file-row button.grow { height:28px }
+/* Changes list, laid out like Cursor's Source Control panel. */
+.scmhead { display:flex; align-items:center; gap:6px; height:32px; flex:none; padding:0 6px 0 12px; font-size:12px; color:var(--sub) }
+.scm .scroll { padding-top:4px }
+.scmgroup { display:flex; align-items:center; gap:4px; height:24px; padding:0 10px 0 4px; font-size:11px; font-weight:650; letter-spacing:.3px; text-transform:uppercase; color:var(--muted) }
+.scmgroup .toggle { flex:1; min-width:0; height:100%; justify-content:flex-start; gap:4px; color:inherit; font:inherit; letter-spacing:inherit }
+.window .scmgroup .toggle:hover { background:none; color:var(--ink) }
+.scmgroup .acts { opacity:0 }
+.scmgroup:hover .acts,.scmgroup:focus-within .acts,.scmgroup .acts.shown { opacity:1 }
+.scmgroup .acts .hint { text-transform:none; letter-spacing:0; font-weight:450 }
+.scmgroup .count { height:16px; padding:0 5px; letter-spacing:0; background:var(--active) }
+.scm .padlist { padding:0 6px 6px }
+.scm .file-row { padding:0 8px 0 23px; gap:2px }
+.scm .file-row .fstatus { width:14px; text-align:center; margin-left:4px }
+.scm .file-row .ib.sm { width:20px; height:20px }
+.scm .file-row button.grow { height:24px }
+.scm .nofiles { padding:2px 10px 6px 23px }
 .fileside .file-row { padding-right:8px }
 .fileside .padlist { padding-bottom:8px }
 .fileside h3 .count { margin-left:4px; background:var(--active) }
@@ -270,11 +286,11 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
 .logrow { display:flex; align-items:center; max-width:100%; width:100%; gap:13px; padding:8px 6px; border-bottom:1px solid var(--line); border-radius:0; text-align:left }
 .logrow .meta { margin-top:4px }
 .nofiles { padding:0 10px 8px }
-.composer { padding:10px; display:grid; gap:6px; font-size:12px }
-.composer label { margin-bottom:2px }
-.composer textarea { min-height:44px }
+.composer { padding:2px 10px 10px; display:grid; gap:6px; font-size:12px; border-bottom:1px solid var(--line) }
+/* Message box grows with its text (CommitBox sets the height) up to the cap. */
+.composer textarea { min-height:30px; max-height:168px; overflow-y:auto; line-height:1.45; padding:5px 9px }
 .commitaction { display:flex; gap:1px }
-.commitaction .btn { height:30px; border-radius:7px 0 0 7px }
+.commitaction .btn { height:28px; border-radius:7px 0 0 7px }
 .commitaction .btn:last-child { border-radius:0 7px 7px 0; padding:0 9px }
 .keyhint { font-weight:500; margin-left:auto }
 .opbanner { margin:10px 10px 4px; padding:10px 12px; display:grid; gap:7px; font-size:12px; border:1px solid color-mix(in srgb,var(--red) 38%,var(--line)); border-radius:8px; background:color-mix(in srgb,var(--red) 7%,var(--panel)) }
@@ -321,12 +337,9 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
  .detail-open>.splitview>.fileside { display:none }
  .changeswrap .bar h1 + .chip { display:none }
  .comparehead .btn:last-child { padding:0 7px }
- .composer { padding:10px 12px; gap:5px }
- .composer textarea { min-height:34px; height:34px }
- .composer input.field,.composer textarea.field { padding:6px 8px }
  .editlist .padlist { padding-bottom:1px }
  .editlist .bar { min-height:32px }
- .editlist .file-row button.grow { height:31px }
+ .editlist .file-row button.grow { height:28px }
  .logrow { gap:8px }
  .comparehead .btn:last-child .icon { display:none }
  .filebar { min-height:34px }

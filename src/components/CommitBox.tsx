@@ -1,13 +1,13 @@
-import { useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { commitChanges } from "../lib/ipc";
 import { ContextMenu } from "./ContextMenu";
 import { Icon } from "./Icon";
 
 /**
- * Commit summary + description, Commit (⌘↵) and Commit and push (⇧⌘↵). Mount with
- * `key` = the target (repo + worktree) so each worktree keeps its own draft, saved
- * across restarts as one message ("summary\n\ndescription"). Errors (hooks,
- * signing, rejected push) stay inline until the next attempt.
+ * One message box (first line = summary, the rest = body, as in Cursor/VS Code)
+ * over Commit (⌘↵) and Commit and push (⇧⌘↵). Mount with `key` = the target (repo
+ * + worktree) so each worktree keeps its own draft, saved across restarts. Errors
+ * (hooks, signing, rejected push) stay inline until the next attempt.
  */
 export function CommitBox({
   repoId,
@@ -26,42 +26,39 @@ export function CommitBox({
   onChanged: () => void;
 }) {
   const key = `bv.draft.${repoId}\n${worktreePath ?? ""}`;
-  const [draft] = useState(() => {
-    const saved = localStorage.getItem(key) ?? "";
-    const cut = saved.indexOf("\n");
-    return cut < 0
-      ? { summary: saved, desc: "" }
-      : { summary: saved.slice(0, cut), desc: saved.slice(cut + 1).replace(/^\n/, "") };
-  });
-  const [summary, setSummary] = useState(draft.summary);
-  const [desc, setDesc] = useState(draft.desc);
+  const [text, setText] = useState(() => localStorage.getItem(key) ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const message = summary.trim() + (desc.trim() ? `\n\n${desc.trim()}` : "");
-  const stored = (s: string, d: string) => s + (d ? `\n\n${d}` : "");
-  const save = (s: string, d: string) => {
-    const m = stored(s, d);
+  const box = useRef<HTMLTextAreaElement>(null);
+  // Grow with the message (CSS caps it), shrink back when it is cleared.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + 2}px`;
+  }, [text]);
+  const save = (m: string) => {
     if (m) localStorage.setItem(key, m);
     else localStorage.removeItem(key);
   };
   // After a commit: clear only if the draft is still exactly what was sent. The
-  // fields stay editable while committing, and this box may have been remounted
-  // (worktree switched away and back) — the saved draft is the latest either way.
+  // box stays editable while committing, and may have been remounted (worktree
+  // switched away and back) — the saved draft is the latest either way.
   const clearIfUnchanged = (sent: string) => {
     if ((localStorage.getItem(key) ?? "") !== sent) return;
-    setSummary("");
-    setDesc("");
-    save("", "");
+    setText("");
+    save("");
   };
 
-  const ready = !busy && !blocked && stagedCount > 0 && summary.trim() !== "";
+  const firstLine = text.trim().split("\n")[0];
+  const ready = !busy && !blocked && stagedCount > 0 && firstLine !== "";
   const run = (push: boolean) => {
     if (!ready) return;
     setBusy(true);
     setError(null);
-    const sent = stored(summary, desc);
-    commitChanges(repoId, message, push, worktreePath)
+    const sent = text;
+    commitChanges(repoId, text.trim(), push, worktreePath)
       .then((hash) => {
         clearIfUnchanged(sent);
         onToast(push ? `Committed ${hash} and pushed` : `Committed ${hash}`);
@@ -93,7 +90,7 @@ export function CommitBox({
         : `Commit ${stagedCount} ${stagedCount === 1 ? "file" : "files"}`;
 
   return (
-    <div className="composer topline">
+    <div className="composer">
       {error && (
         <p
           role="alert"
@@ -102,30 +99,21 @@ export function CommitBox({
           {error}
         </p>
       )}
-      <label className="row space" htmlFor="commit-summary">
-        <strong>Commit message</strong>
-        <span className={`hint ${summary.length > 72 ? "orange" : ""}`}>{summary.length}/72</span>
-      </label>
-      <input
-        id="commit-summary"
-        className="field"
-        value={summary}
-        placeholder="Summarize these changes"
-        onChange={(e) => {
-          setSummary(e.target.value);
-          save(e.target.value, desc);
-        }}
-        onKeyDown={keys}
-      />
       <textarea
+        ref={box}
         className="field"
-        value={desc}
-        rows={2}
-        aria-label="Commit description"
-        placeholder="Description (optional)"
+        rows={1}
+        value={text}
+        aria-label="Commit message"
+        placeholder="Message (⌘↵ to commit)"
+        title={
+          firstLine.length > 72
+            ? `Summary line is ${firstLine.length} characters; 72 or fewer reads best`
+            : undefined
+        }
         onChange={(e) => {
-          setDesc(e.target.value);
-          save(summary, e.target.value);
+          setText(e.target.value);
+          save(e.target.value);
         }}
         onKeyDown={keys}
       />
@@ -136,17 +124,17 @@ export function CommitBox({
           title="Commit staged changes (⌘↵)"
           onClick={() => run(false)}
         >
-          <Icon name="commit" size={15} />
+          <Icon name="check" size={15} />
           <span className="ellipsis">{label}</span>
-          <span className="keyhint">⌘ ↵</span>
         </button>
         <button
+          disabled={!ready}
           className="btn primary"
           title="Commit options"
           aria-label="Commit options"
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
-            setMenu({ x: r.right - 232, y: r.top - 92 });
+            setMenu({ x: r.right - 232, y: r.bottom + 4 });
           }}
         >
           <Icon name="down" size={15} />

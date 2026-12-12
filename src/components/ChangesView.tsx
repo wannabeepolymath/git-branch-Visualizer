@@ -115,6 +115,7 @@ export function ChangesView({
   // A codebase-affecting action armed and awaiting tick/cross confirmation. One at
   // a time; `run` carries the intent, `label` names it, `danger` reddens the tick.
   const [pending, setPending] = useState<Pending | null>(null);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const target = `${repoId}\n${worktreePath ?? ""}`;
   const targetRef = useRef(target);
   targetRef.current = target;
@@ -260,23 +261,34 @@ export function ChangesView({
       run: () => act(unstageFiles(repoId, [f.path], worktreePath), "Unstaged"),
     });
 
+  const discard = (f: FileChange, key: Key) =>
+    arm({
+      id: `discard:${key}`,
+      label: "Discard",
+      danger: true,
+      run: () => act(discardFiles(repoId, [f.path], f.status === "?", worktreePath), "Discarded"),
+    });
+
   const row = (f: FileChange, isStaged: boolean) => {
     const key: Key = `${isStaged ? "s" : "u"}:${f.path}`;
-    const armed = pending?.id === key;
+    const armedP =
+      pending && (pending.id === key || pending.id === `discard:${key}`) ? pending : null;
     const conflict = f.status === "U"; // staging a conflict = git add = mark resolved
+    const name = f.path.split("/").pop();
     return (
       <FileRow
         key={key}
         f={f}
         selected={key === selKey}
+        statusLast
         onToggleDiff={() => {
           setPicked(key);
           setDetailOpen(true);
         }}
-        actionsVisible
+        actionsVisible={!!armedP}
         actions={
-          armed ? (
-            confirmUI(pending)
+          armedP ? (
+            confirmUI(armedP)
           ) : conflict ? (
             <button
               className="btn tight"
@@ -286,13 +298,24 @@ export function ChangesView({
               Resolve
             </button>
           ) : (
-            <button
-              className="ib sm"
-              title={`${isStaged ? "Unstage" : "Stage"} ${f.path.split("/").pop()}`}
-              onClick={() => (isStaged ? unstage(f, key) : stage(f, key))}
-            >
-              <Icon name={isStaged ? "minus" : "plus"} size={14} />
-            </button>
+            <>
+              {!isStaged && (
+                <button
+                  className="ib sm"
+                  title={`Discard changes to ${name}`}
+                  onClick={() => discard(f, key)}
+                >
+                  <Icon name="reset" size={13} />
+                </button>
+              )}
+              <button
+                className="ib sm"
+                title={`${isStaged ? "Unstage" : "Stage"} ${name}`}
+                onClick={() => (isStaged ? unstage(f, key) : stage(f, key))}
+              >
+                <Icon name={isStaged ? "minus" : "plus"} size={14} />
+              </button>
+            </>
           )
         }
       />
@@ -306,42 +329,56 @@ export function ChangesView({
       </button>
     );
 
+  // Cursor/VS Code-style group: chevron + title (collapses), hover actions, count.
   const section = (
     id: "conflicts" | "staged" | "unstaged",
     label: string,
     files: FileChange[],
-    all?: { label: string; run: () => void },
-  ) => (
-    <>
-      <div className="bar slim">
-        <h3 className={`grow ${id === "conflicts" ? "red" : ""}`}>
-          {label} <span className="count">{files.length}</span>
-        </h3>
-        {all &&
-          files.length > 0 &&
-          (pending?.id === `all:${id}` ? (
-            confirmUI(pending)
-          ) : (
-            <button
-              className="btn tight"
-              onClick={() => arm({ id: `all:${id}`, label: all.label, run: all.run })}
-            >
-              {all.label}
-            </button>
-          ))}
-      </div>
-      <div className="padlist">
-        {files.length === 0 ? (
-          <div className="meta nofiles">
-            {id === "staged" ? "No staged files" : "No unstaged files"}
+    all?: { label: string; icon: "plus" | "minus"; run: () => void },
+  ) => {
+    const open = !collapsed[id];
+    const armed = pending?.id === `all:${id}`;
+    return (
+      <>
+        <div className={`scmgroup ${id === "conflicts" ? "red" : ""}`}>
+          <button
+            className="toggle"
+            aria-expanded={open}
+            onClick={() => setCollapsed((c) => ({ ...c, [id]: open }))}
+          >
+            <Icon name={open ? "down" : "right"} size={13} />
+            <span className="ellipsis">{label}</span>
+          </button>
+          {all && files.length > 0 && (
+            <span className={`acts row ${armed ? "shown" : ""}`}>
+              {armed ? (
+                confirmUI(pending)
+              ) : (
+                <button
+                  className="ib sm"
+                  title={all.label}
+                  onClick={() => arm({ id: `all:${id}`, label: all.label, run: all.run })}
+                >
+                  <Icon name={all.icon} size={14} />
+                </button>
+              )}
+            </span>
+          )}
+          <span className="count">{files.length}</span>
+        </div>
+        {open && (
+          <div className="padlist">
+            {files.length === 0 ? (
+              <div className="meta nofiles">No changes</div>
+            ) : (
+              files.slice(0, rowCap).map((f) => row(f, id === "staged"))
+            )}
+            {showMore(files.length)}
           </div>
-        ) : (
-          files.slice(0, rowCap).map((f) => row(f, id === "staged"))
         )}
-        {showMore(files.length)}
-      </div>
-    </>
-  );
+      </>
+    );
+  };
 
   const shown = diff?.key === selKey ? diff : null;
   const hunks = shown?.text ? parseDiff(shown.text).filter((h) => h.head).length : 0;
@@ -349,17 +386,6 @@ export function ChangesView({
 
   return (
     <div className={`stack grow changeswrap ${detailOpen ? "detail-open" : ""}`}>
-      <div className="bar rule">
-        <h1>Changes</h1>
-        <span className="chip muted" title={worktreePath}>
-          <Icon name="branch" size={12} />
-          <span className="name">{branch ?? "detached HEAD"}</span>
-        </span>
-        <div className="grow" />
-        <button className="ib sm" title="Re-read the working tree" onClick={reload}>
-          <Icon name="fetch" size={15} />
-        </button>
-      </div>
       {(actionError || statusError) && (
         <div className="opbanner" role="alert">
           <p className="red break-words whitespace-pre-wrap select-text">
@@ -368,27 +394,48 @@ export function ChangesView({
         </div>
       )}
       <div className="splitview grow">
-        <aside className="side fileside editlist">
+        <aside className="side fileside editlist scm">
+          <div className="scmhead">
+            <Icon name="branch" size={13} />
+            <span className="ellipsis grow" title={worktreePath}>
+              {branch ?? "detached HEAD"}
+            </span>
+            <button className="ib sm" title="Re-read the working tree" onClick={reload}>
+              <Icon name="fetch" size={14} />
+            </button>
+          </div>
+          <CommitBox
+            key={target}
+            repoId={repoId}
+            worktreePath={worktreePath}
+            stagedCount={staged.length}
+            blocked={conflicts.length > 0 ? "Resolve conflicts to commit" : null}
+            onToast={onToast}
+            onChanged={onChanged}
+          />
           <div className="scroll">
             {status === null ? (
               !statusError && <div className="blank">Reading working tree…</div>
             ) : (
               <>
-                {conflicts.length > 0 && section("conflicts", "Unmerged", conflicts)}
-                {section("staged", "Staged", staged, {
-                  label: "Unstage all",
-                  run: () =>
-                    act(
-                      unstageFiles(
-                        repoId,
-                        staged.map((f) => f.path),
-                        worktreePath,
+                {conflicts.length > 0 && section("conflicts", "Merge Changes", conflicts)}
+                {staged.length > 0 &&
+                  section("staged", "Staged Changes", staged, {
+                    label: "Unstage all",
+                    icon: "minus",
+                    run: () =>
+                      act(
+                        unstageFiles(
+                          repoId,
+                          staged.map((f) => f.path),
+                          worktreePath,
+                        ),
+                        "Unstaged all",
                       ),
-                      "Unstaged all",
-                    ),
-                })}
-                {section("unstaged", "Unstaged", unstaged, {
+                  })}
+                {section("unstaged", "Changes", unstaged, {
                   label: "Stage all",
+                  icon: "plus",
                   // Exactly the listed paths: "." would also `git add` (= mark resolved)
                   // the Unmerged files, committing their conflict markers.
                   run: () =>
@@ -404,15 +451,6 @@ export function ChangesView({
               </>
             )}
           </div>
-          <CommitBox
-            key={target}
-            repoId={repoId}
-            worktreePath={worktreePath}
-            stagedCount={staged.length}
-            blocked={conflicts.length > 0 ? "Resolve conflicts to commit" : null}
-            onToast={onToast}
-            onChanged={onChanged}
-          />
         </aside>
         {!sel || !selKey ? (
           <section className="stack grow diff">
