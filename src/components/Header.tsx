@@ -406,7 +406,12 @@ export function Header({
         <IconButton
           icon="plus"
           label="All projects"
-          onClick={(e) => setOpen((o) => (o ? null : at(e)))}
+          onClick={(e) => {
+            // Read the rect now: an updater runs later (twice in Strict Mode), when
+            // React has already cleared e.currentTarget.
+            const pos = at(e);
+            setOpen((o) => (o ? null : pos));
+          }}
         />
         {open && (
           <div
