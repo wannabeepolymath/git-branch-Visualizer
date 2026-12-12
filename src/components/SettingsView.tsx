@@ -80,7 +80,9 @@ function formatShortcut(e: KeyboardEvent): string | null {
       : e.code.startsWith("Digit") && e.code.length === 6
         ? e.code.slice(5)
         : null;
-  const key = codeKey ?? (e.key.length === 1 ? e.key.toUpperCase() : e.key);
+  // Everything else by e.code too ("Space", "ArrowUp", "Comma"): the plugin parses
+  // those names, but not e.key's " " or shifted symbols like "<".
+  const key = codeKey ?? (e.code || (e.key.length === 1 ? e.key.toUpperCase() : e.key));
   return [...mods, key].join("+");
 }
 
@@ -376,7 +378,11 @@ export function SettingsView({
   useEffect(() => setCppText(String(settings.commitsPerPage)), [settings.commitsPerPage]);
   // Local copy for smooth typing; persisted on blur (like commits-per-page).
   const [targets, setTargets] = useState<OpenTarget[]>(settings.openTargets);
-  useEffect(() => setTargets(settings.openTargets), [settings.openTargets]);
+  // Edited since the last blur: a save landing now must not wipe what's being typed.
+  const targetsDirty = useRef(false);
+  useEffect(() => {
+    if (!targetsDirty.current) setTargets(settings.openTargets);
+  }, [settings.openTargets]);
 
   // A write replaces the whole settings blob, so two writes built from the same
   // stale `settings` prop silently revert each other — editing a target's command
@@ -396,10 +402,13 @@ export function SettingsView({
     return done;
   };
 
-  const editTarget = (i: number, next: Partial<OpenTarget>) =>
+  const editTarget = (i: number, next: Partial<OpenTarget>) => {
+    targetsDirty.current = true;
     setTargets((ts) => ts.map((t, j) => (j === i ? { ...t, ...next } : t)));
+  };
 
   const commitTargets = () => {
+    targetsDirty.current = false;
     if (JSON.stringify(targets) !== JSON.stringify(settings.openTargets)) {
       void patch({ openTargets: targets });
     }
