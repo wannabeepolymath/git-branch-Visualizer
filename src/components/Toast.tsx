@@ -11,6 +11,14 @@ export function useToast(): { toast: string | null; show: (msg: string) => void 
   return { toast, show };
 }
 
+/** Copy to the clipboard; toast `ok` once it's there, or why it isn't. */
+export function copyText(text: string, ok: string, onToast: (msg: string) => void): void {
+  navigator.clipboard.writeText(text).then(
+    () => onToast(ok),
+    (e: unknown) => onToast(`Couldn't copy: ${String(e)}`),
+  );
+}
+
 export function Toast({ message }: { message: string | null }) {
   if (!message) return null;
   return (
