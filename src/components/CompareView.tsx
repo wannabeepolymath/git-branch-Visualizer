@@ -1,3 +1,4 @@
+import { cached, remember } from "../lib/cache";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   compareRefs,
@@ -93,7 +94,11 @@ export function ComparisonBody({
   viewed?: Set<string>;
   onToggleViewed?: (path: string) => void;
 }) {
-  const [data, setData] = useState<{ key: string; c: Comparison } | null>(null);
+  const [data, setData] = useState<{ key: string; c: Comparison } | null>(() => {
+    const k = `${repoId}\n${base}\n${head}`;
+    const c = cached<Comparison>(`compare:${k}`);
+    return c ? { key: k, c } : null;
+  });
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"files" | "commits">("files");
   const [sel, setSel] = useState(0);
@@ -118,6 +123,7 @@ export function ComparisonBody({
     let live = true;
     compareRefs(repoId, base, head)
       .then((c) => {
+        remember(`compare:${key}`, c);
         if (live) {
           setData({ key, c });
           setError(null);
@@ -131,7 +137,7 @@ export function ComparisonBody({
     };
   }, [key, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const c = data?.key === key ? data.c : null;
+  const c = data?.key === key ? data.c : (cached<Comparison>(`compare:${key}`) ?? null);
   const files = c?.files ?? [];
   const idx = Math.min(sel, Math.max(files.length - 1, 0));
   const f = files[idx];

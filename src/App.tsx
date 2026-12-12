@@ -19,6 +19,7 @@ import {
   type Settings,
   type WorktreeInfo,
 } from "./lib/ipc";
+import { cached, remember } from "./lib/cache";
 import { BranchPane } from "./components/BranchPane";
 import { ChangesView, changeCount, useWorkingStatus } from "./components/ChangesView";
 import { CommitGraph } from "./components/CommitGraph";
@@ -106,10 +107,10 @@ export default function App() {
     setPrevRepoId(repoId);
     setSelectedRefs([]);
     setComparePair(null);
-    // The old project's lists would show (and their menus act on the new repo
-    // id) until the new ones load.
-    setBranches([]);
-    setWorktrees([]);
+    // Never the old project's lists (their menus would act on the new repo id):
+    // this project's lists from its last visit, if any, while fresh ones load.
+    setBranches(cached<BranchInfo[]>(`branches:${repoId}`) ?? []);
+    setWorktrees(cached<WorktreeInfo[]>(`worktrees:${repoId}`) ?? []);
     // A worktree picked in the Worktrees tab is the target from the first render
     // (the listing still validates it); otherwise "" re-defaults on next fetch.
     const want = pendingFocus.current;
@@ -273,6 +274,7 @@ export default function App() {
         if (!live) return;
         // Keep the old array when nothing changed, so the (memoized) branch list
         // doesn't re-render on every refresh.
+        remember(`branches:${repoId}`, b);
         setBranches((cur) => (sameJson(cur, b) ? cur : b));
         // Drop refs whose branch is gone (deleted or renamed). Otherwise the graph
         // keeps filtering on a dead name — every refresh fails with a git fatal
@@ -298,6 +300,7 @@ export default function App() {
     getWorktrees(repoId)
       .then((ws) => {
         if (!live) return;
+        remember(`worktrees:${repoId}`, ws);
         setWorktrees((cur) => (sameJson(cur, ws) ? cur : ws));
         // A worktree picked in another project (Worktrees tab) wins once it's listed.
         // Consumed by this project's first listing either way, so a worktree that

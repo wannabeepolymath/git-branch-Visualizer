@@ -1,3 +1,4 @@
+import { cached, remember } from "../lib/cache";
 import { useEffect, useState, type MouseEvent } from "react";
 import {
   addWorktree,
@@ -75,7 +76,11 @@ export function WorktreesView({
   onToast: (msg: string) => void;
   onChanged: () => void;
 }) {
-  const [projects, setProjects] = useState<Project[]>([]);
+  // Last listing from an earlier visit, shown while this visit's reads run.
+  const [projects, setProjects] = useState<Project[]>(() => cached("worktreesView") ?? []);
+  useEffect(() => {
+    remember("worktreesView", projects);
+  }, [projects]);
   const [filter, setFilter] = useState<Filter>("All");
   const [group, setGroup] = useState(""); // repo id, "" = all projects
   const [query, setQuery] = useState("");

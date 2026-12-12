@@ -8,6 +8,7 @@ import {
   type FileChange,
   type WorkingStatus,
 } from "../lib/ipc";
+import { cached, remember } from "../lib/cache";
 import { CommitBox } from "./CommitBox";
 import { DiffView, FileRow, statusColor } from "./diff";
 import { parseDiff } from "../lib/parseDiff";
@@ -16,9 +17,10 @@ import { Icon } from "./Icon";
 /**
  * The working-tree status of one (repo, worktree). Owned by App so the tab badge,
  * the History banner and the Changes tab share one `git status` per refresh.
- * Returns null while loading and for any target other than the one it loaded,
- * so no render pairs a new target with the previous target's rows — a stale
- * row's Discard would destroy work in the worktree the user is now looking at.
+ * Never pairs a target with another target's rows — a stale row's Discard would
+ * destroy work in the worktree the user is now looking at. Until this target's
+ * read lands it shows the target's own last status (from an earlier visit), else
+ * null.
  */
 export function useWorkingStatus(
   repoId: string | null,
@@ -42,6 +44,7 @@ export function useWorkingStatus(
     const n = ++seq.current;
     getStatus(repoId, worktreePath)
       .then((status) => {
+        remember(`status:${t}`, status);
         if (targetRef.current === t && seq.current === n)
           setLoaded({ target: t, status, error: null });
       })
@@ -60,7 +63,11 @@ export function useWorkingStatus(
     reload();
   }, [reload, refreshKey]);
   const mine = loaded?.target === target ? loaded : null;
-  return { status: mine?.status ?? null, error: mine?.error ?? null, reload };
+  return {
+    status: mine?.status ?? cached<WorkingStatus>(`status:${target}`) ?? null,
+    error: mine?.error ?? null,
+    reload,
+  };
 }
 
 export const changeCount = (s: WorkingStatus | null) =>

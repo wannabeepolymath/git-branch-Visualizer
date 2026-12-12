@@ -18,6 +18,7 @@ import {
   type CommitDetail,
   type CommitInfo,
 } from "../lib/ipc";
+import { cached, remember } from "../lib/cache";
 import { laneColor, layoutGraph, type GraphLayout, type GraphRow } from "../lib/graph";
 import { relTime } from "../lib/relTime";
 import { ContextMenu, Dialog, PromptPopover, useEscape, type MenuItem } from "./ContextMenu";
@@ -312,8 +313,11 @@ export const CommitGraph = memo(function CommitGraph({
   onToast: (msg: string) => void;
   onChanged: () => void;
 }) {
-  const [commits, setCommits] = useState<CommitInfo[]>([]);
-  const [loading, setLoading] = useState(true);
+  // First page per (repo, refs), from the last visit: shown at once on a project or
+  // tab switch while the fresh read runs. Not for searches.
+  const logKey = `log:${repoId}\n${refs.join("\n")}\n${pageSize}`;
+  const [commits, setCommits] = useState<CommitInfo[]>(() => cached(logKey) ?? []);
+  const [loading, setLoading] = useState(() => !cached(logKey));
   const [done, setDone] = useState(false);
   // First row under the viewport's top edge, not raw scrollTop: the list renders
   // when this changes (every row), not on every scroll event.
@@ -357,9 +361,10 @@ export const CommitGraph = memo(function CommitGraph({
     // A refresh that lands first bumps the generation: this older page must not
     // overwrite it. Deps don't change on a refresh, so `live` alone can't tell.
     const gen = ++queryGenRef.current;
-    setCommits([]);
-    setDone(false);
-    setLoading(true);
+    const hit = query ? undefined : cached<CommitInfo[]>(logKey);
+    setCommits(hit ?? []);
+    setDone(hit ? hit.length < pageSize : false);
+    setLoading(!hit);
     setPicked(null);
     setNarrowOpen(false);
     setScrollRow(0);
@@ -367,8 +372,10 @@ export const CommitGraph = memo(function CommitGraph({
     getLog(repoId, refs, 0, pageSize, query)
       .then((cs) => {
         if (!live || gen !== queryGenRef.current) return;
-        setCommits(cs);
+        if (!query) remember(logKey, cs);
         setDone(cs.length < pageSize);
+        // Same as the cached page (the usual case): no re-layout or re-render.
+        if (!sameCommits(commitsRef.current, cs)) setCommits(cs);
       })
       .catch((e: unknown) => {
         // a superseded search is killed: not news
@@ -400,6 +407,7 @@ export const CommitGraph = memo(function CommitGraph({
       .then((cs) => {
         if (!live || gen !== queryGenRef.current) return;
         setDone(cs.length < limit);
+        if (!query) remember(logKey, cs.slice(0, pageSize));
         // Unchanged (the usual case): keep the array, so no re-layout or re-render.
         if (sameCommits(commitsRef.current, cs)) return;
         // The list may now be shorter: a page in flight was asked for at the old
