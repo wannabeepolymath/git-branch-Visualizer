@@ -1,6 +1,7 @@
 import {
   memo,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -56,7 +57,11 @@ function Rail({ row, railW }: { row: GraphRow; railW: number }) {
   for (const j of row.ins) {
     const x = railX(j);
     paths.push(
-      <path key={`i${j}`} d={`M${x} 0C${x} ${H / 3} ${L} ${H / 6} ${L} ${M}`} style={{ stroke: laneColor(j) }} />,
+      <path
+        key={`i${j}`}
+        d={`M${x} 0C${x} ${H / 3} ${L} ${H / 6} ${L} ${M}`}
+        style={{ stroke: laneColor(j) }}
+      />,
     );
   }
   for (const j of row.outs) {
@@ -468,7 +473,49 @@ export const CommitGraph = memo(function CommitGraph({
     layoutRef.current = { commits, layout };
     return layout;
   }, [commits, searching]);
-  const railW = Math.min(maxLanes, MAX_RAIL_LANES) * LANE_W + 5;
+  const fullRailW = maxLanes * LANE_W + 5;
+  // User-dragged rail width; null = auto (capped at MAX_RAIL_LANES). Never wider than the graph needs.
+  const [railOverride, setRailOverride] = useState<number | null>(() => {
+    const n = Number(localStorage.getItem("bv.railWidth"));
+    return n > 0 ? n : null;
+  });
+  const railW = Math.min(
+    railOverride ?? Math.min(maxLanes, MAX_RAIL_LANES) * LANE_W + 5,
+    fullRailW,
+  );
+  const startRailResize = (e: MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = railW;
+    let last = startW;
+    const move = (ev: globalThis.MouseEvent) => {
+      last = Math.min(Math.max(startW + ev.clientX - startX, LANE_W + 5), fullRailW);
+      setRailOverride(last);
+    };
+    // Saved only after a real drag: the clicks of a double-click (reset) mustn't re-save.
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      if (last !== startW) localStorage.setItem("bv.railWidth", String(last));
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+  const resetRail = () => {
+    setRailOverride(null);
+    localStorage.removeItem("bv.railWidth");
+  };
+  // Where the rail starts inside the list (row margin + padding, which the CSS
+  // varies by width), so the resize grip sits on the rail's right edge.
+  const listRef = useRef<HTMLDivElement>(null);
+  const [railLeft, setRailLeft] = useState(12);
+  useLayoutEffect(() => {
+    const rail = listRef.current?.querySelector(".commitrow .rail");
+    if (rail)
+      setRailLeft(
+        rail.getBoundingClientRect().left - listRef.current!.getBoundingClientRect().left,
+      );
+  });
 
   const loadMore = () => {
     if (loadingMoreRef.current || done || loading) return;
@@ -640,8 +687,20 @@ export const CommitGraph = memo(function CommitGraph({
               {!loading && searching && <p>Try a message or a hash.</p>}
             </div>
           ) : (
-            <div className="relative" style={{ height: totalH }}>
+            <div ref={listRef} className="relative" style={{ height: totalH }}>
               {visible}
+              {!searching && (
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize commit graph"
+                  title="Drag to resize graph · double-click to reset"
+                  className="railgrip"
+                  style={{ left: railLeft + railW - 2 }}
+                  onMouseDown={startRailResize}
+                  onDoubleClick={resetRail}
+                />
+              )}
               {!done && (
                 <div
                   className="blank"

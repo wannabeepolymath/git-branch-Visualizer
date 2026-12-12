@@ -126,6 +126,8 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
 .item .more { opacity:0 }
 .item:hover .more,.item:focus-within .more { opacity:1 }
 .graphPane { min-width:0 }
+.railgrip { position:absolute; top:0; bottom:0; width:5px; z-index:2; cursor:col-resize }
+.railgrip:hover,.railgrip:active { background:color-mix(in srgb,var(--sky) 45%,transparent) }
 .graphscroll { padding:2px 0 8px }
 .working { display:flex; gap:10px; align-items:center; justify-content:flex-start; min-height:30px; font-size:12.5px; padding:0 10px 0 12px; margin:4px 6px; background:var(--panel); text-align:left; border:1px solid var(--line); border-radius:7px }
 .stat { display:inline-flex; gap:7px; flex:none; font:12px var(--mono); align-items:center }
