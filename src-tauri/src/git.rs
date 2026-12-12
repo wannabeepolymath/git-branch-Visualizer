@@ -664,7 +664,9 @@ fn log_args(refs: &[String], skip: u32, limit: u32, query: &str) -> Vec<String> 
         args.push(format!("--grep={query}"));
     }
     if refs.is_empty() {
-        args.extend(["--branches", "--remotes", "--tags"].map(String::from));
+        // HEAD too: a commit made on a detached HEAD is on no branch. --ignore-missing
+        // skips it while unborn (no commits yet) instead of failing the log.
+        args.extend(["--ignore-missing", "--branches", "--remotes", "--tags", "HEAD"].map(String::from));
     } else {
         args.extend(refs.iter().cloned());
     }
@@ -672,7 +674,8 @@ fn log_args(refs: &[String], skip: u32, limit: u32, query: &str) -> Vec<String> 
     args
 }
 
-/// Log the union of the given refs. Empty `refs` means all branches/remotes/tags.
+/// Log the union of the given refs. Empty `refs` means all branches/remotes/tags
+/// and HEAD.
 /// A non-empty `query` filters by commit message; a query that is a (≥7 char)
 /// hash prefix of a real commit returns just that commit instead.
 pub fn get_log(
@@ -1489,7 +1492,7 @@ mod tests {
         );
         let all = log_args(&[], 10, 50, "");
         assert_eq!(&all[1..=2], ["--skip=10", "--max-count=50"]);
-        assert_eq!(&all[all.len() - 4..], ["--branches", "--remotes", "--tags", "--"]);
+        assert_eq!(&all[all.len() - 6..], ["--ignore-missing", "--branches", "--remotes", "--tags", "HEAD", "--"]);
         // a query is one --grep argument, so "--output=x" can't become an option
         let q = log_args(&[], 0, 50, "--output=x");
         assert!(q.contains(&"--grep=--output=x".to_string()));
@@ -1859,6 +1862,20 @@ mod tests {
         assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         assert!(push_head(&repo).unwrap_err().contains("detached"));
+    }
+
+    #[test]
+    fn default_log_includes_a_detached_head() {
+        let repo = scratch_repo("detached-log");
+        assert!(get_log(&repo, &[], 0, 50, "", 0).unwrap().is_empty(), "unborn HEAD is no error");
+        commit(&repo, "a", "1", "base");
+        git(&repo, &["checkout", "-q", "--detach"]).unwrap();
+        commit(&repo, "a", "2", "detached only");
+        let subjects = |refs: &[String]| -> Vec<String> {
+            get_log(&repo, refs, 0, 50, "", 0).unwrap().into_iter().map(|c| c.subject).collect()
+        };
+        assert_eq!(subjects(&[]), ["detached only", "base"]);
+        assert_eq!(subjects(&["main".to_string()]), ["base"], "explicit refs unchanged");
     }
 
     #[test]
