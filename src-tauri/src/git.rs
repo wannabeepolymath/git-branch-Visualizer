@@ -934,12 +934,7 @@ pub fn commit(repo: &str, message: &str) -> Result<String, String> {
 pub fn push_head(repo: &str) -> Result<(), String> {
     let branch = git(repo, &["symbolic-ref", "--short", "-q", "HEAD"])
         .map_err(|_| "HEAD is detached; there is no branch to push".to_string())?;
-    let branch = branch.trim();
-    let upstream = git(repo, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
-        .ok()
-        .map(|u| u.trim().to_string())
-        .filter(|u| !u.is_empty());
-    push(repo, branch, upstream.as_deref(), upstream.is_none(), false)
+    push(repo, branch.trim_end_matches('\n'), None, true, false)
 }
 
 // ---- write / network ops ----
@@ -1020,38 +1015,47 @@ pub fn pull(repo: &str) -> Result<bool, String> {
     git(repo, &["pull", "--ff-only"]).map(|out| pull_updated(&out))
 }
 
-/// Derive the push remote + refspec from the branch's tracked upstream
-/// ("upstream/feature/x" → remote "upstream", refspec "local:feature/x").
-/// No upstream (publishing) → origin, same name. A slashless upstream is a
-/// *local* branch (branch.<n>.remote = "."), which names no remote at all —
-/// erroring beats quietly pushing to origin/<branch> instead.
-fn push_target(branch: &str, upstream: Option<&str>) -> Result<(String, String), String> {
-    match upstream {
-        Some(u) => match u.split_once('/') {
-            Some((remote, remote_branch)) => {
-                Ok((remote.to_string(), format!("{branch}:{remote_branch}")))
-            }
-            None => Err(format!("'{branch}' tracks local branch '{u}', not a remote")),
-        },
-        None => Ok(("origin".to_string(), branch.to_string())),
+/// The push remote + refspec for `branch` from its tracking config (remote,
+/// merge ref) — never split out of the upstream's short name: "origin/testing"
+/// may be a local branch, and a pruned upstream ("[gone]") still names where the
+/// branch belongs. Remote "." is a local upstream, which names no remote at all —
+/// erroring beats quietly pushing to origin instead. Untracked → origin, same
+/// name. The bool is whether the branch already tracks something.
+fn push_target(branch: &str, remote: Option<&str>, merge: Option<&str>) -> Result<(String, String, bool), String> {
+    let src = format!("refs/heads/{branch}");
+    match (remote, merge) {
+        (Some("."), Some(m)) => {
+            let m = m.strip_prefix("refs/heads/").unwrap_or(m);
+            Err(format!("'{branch}' tracks local branch '{m}', not a remote"))
+        }
+        (Some(r), Some(m)) => Ok((r.to_string(), format!("{src}:{m}"), true)),
+        _ => Ok(("origin".to_string(), format!("{src}:{src}"), false)),
     }
 }
 
-/// Push local `branch` to its upstream's remote (origin when none). `set_upstream`
-/// publishes it with `-u` (first push, no tracking yet); `force` uses
-/// `--force-with-lease` (safe force — refuses to clobber if the remote moved
-/// unexpectedly). Always an explicit remote + refspec so the intended branch is
-/// pushed even when it isn't the current checkout.
+/// Push local `branch` to its configured upstream (origin when it has none).
+/// `set_upstream` publishes an untracked branch with `-u`; a tracked one keeps
+/// its tracking. `force` uses `--force-with-lease` (safe force — refuses to
+/// clobber if the remote moved unexpectedly). Always an explicit remote + full
+/// refspec so the intended branch is pushed even when it isn't the current
+/// checkout, and a same-named tag can't be picked instead. `_upstream` (the
+/// frontend's short name) is ignored: config is the truth.
 pub fn push(
     repo: &str,
     branch: &str,
-    upstream: Option<&str>,
+    _upstream: Option<&str>,
     set_upstream: bool,
     force: bool,
 ) -> Result<(), String> {
-    let (remote, refspec) = push_target(branch, upstream)?;
+    let config = |key: &str| {
+        git(repo, &["config", "--get", &format!("branch.{branch}.{key}")])
+            .ok()
+            .map(|v| v.trim_end_matches('\n').to_string())
+    };
+    let (remote, merge) = (config("remote"), config("merge"));
+    let (remote, refspec, tracked) = push_target(branch, remote.as_deref(), merge.as_deref())?;
     let mut args = vec!["push"];
-    if set_upstream {
+    if set_upstream && !tracked {
         args.push("--set-upstream");
     } else if force {
         args.push("--force-with-lease");
@@ -1487,21 +1491,22 @@ mod tests {
     #[test]
     fn push_target_follows_upstream() {
         assert_eq!(
-            push_target("main", Some("origin/main")).unwrap(),
-            ("origin".to_string(), "main:main".to_string())
+            push_target("main", Some("origin"), Some("refs/heads/main")).unwrap(),
+            ("origin".to_string(), "refs/heads/main:refs/heads/main".to_string(), true)
         );
         // differently-named upstream on a non-origin remote, incl. slashes in the branch
         assert_eq!(
-            push_target("feat", Some("upstream/feature/x")).unwrap(),
-            ("upstream".to_string(), "feat:feature/x".to_string())
+            push_target("feat", Some("upstream"), Some("refs/heads/feature/x")).unwrap(),
+            ("upstream".to_string(), "refs/heads/feat:refs/heads/feature/x".to_string(), true)
         );
         // no upstream (publish) → origin, same name
         assert_eq!(
-            push_target("new-branch", None).unwrap(),
-            ("origin".to_string(), "new-branch".to_string())
+            push_target("new-branch", None, None).unwrap(),
+            ("origin".to_string(), "refs/heads/new-branch:refs/heads/new-branch".to_string(), false)
         );
-        // upstream is a local branch (no remote in it) → error, never origin
-        assert!(push_target("feat", Some("main")).is_err());
+        // upstream is a local branch (remote ".") → error, never origin
+        let err = push_target("feat", Some("."), Some("refs/heads/origin/main")).unwrap_err();
+        assert!(err.contains("local branch 'origin/main'"), "{err}");
     }
 
     #[test]
@@ -1806,6 +1811,37 @@ mod tests {
         assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         assert!(push_head(&repo).unwrap_err().contains("detached"));
+    }
+
+    #[test]
+    fn push_follows_configured_upstream_not_its_short_name() {
+        let origin = scratch_repo("push-cfg-origin");
+        let team = scratch_repo("push-cfg-team");
+        let repo = scratch_repo("push-cfg-local");
+        commit(&repo, "a", "1", "base");
+        git(&repo, &["remote", "add", "origin", &origin]).unwrap();
+        git(&repo, &["remote", "add", "team", &team]).unwrap();
+        let on = |r: &str, refname: &str| git(r, &["rev-parse", "--verify", "-q", refname]).ok();
+
+        // A local upstream whose name looks remote: "origin/testing" is a branch here.
+        git(&repo, &["branch", "origin/testing"]).unwrap();
+        git(&repo, &["checkout", "-q", "-b", "f2"]).unwrap();
+        git(&repo, &["branch", "--set-upstream-to=refs/heads/origin/testing"]).unwrap();
+        assert!(push(&repo, "f2", Some("origin/testing"), false, false).unwrap_err().contains("local branch"));
+        assert!(push_head(&repo).is_err());
+        assert_eq!(on(&origin, "refs/heads/testing"), None, "nothing pushed to origin");
+
+        // Upstream deleted on its remote and pruned: push recreates it there.
+        git(&repo, &["checkout", "-q", "-b", "topic", "main"]).unwrap();
+        git(&repo, &["push", "-q", "-u", "team", "topic:review/topic"]).unwrap();
+        git(&repo, &["push", "-q", "team", ":review/topic"]).unwrap();
+        git(&repo, &["fetch", "-q", "--prune", "team"]).unwrap();
+        commit(&repo, "a", "2", "more");
+        push_head(&repo).unwrap();
+        assert_eq!(on(&team, "refs/heads/review/topic"), on(&repo, "HEAD"));
+        assert_eq!(on(&origin, "refs/heads/topic"), None, "not published to origin");
+        assert_eq!(git(&repo, &["config", "branch.topic.merge"]).unwrap().trim(), "refs/heads/review/topic");
+        assert_eq!(git(&repo, &["config", "branch.topic.remote"]).unwrap().trim(), "team");
     }
     #[test]
     fn name_status_and_numstat_z_parse_renames_and_binaries() {
