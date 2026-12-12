@@ -39,12 +39,17 @@ export function CommitBox({
   const [error, setError] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const message = summary.trim() + (desc.trim() ? `\n\n${desc.trim()}` : "");
+  const stored = (s: string, d: string) => s + (d ? `\n\n${d}` : "");
   const save = (s: string, d: string) => {
-    const m = s + (d ? `\n\n${d}` : "");
+    const m = stored(s, d);
     if (m) localStorage.setItem(key, m);
     else localStorage.removeItem(key);
   };
-  const clear = () => {
+  // After a commit: clear only if the draft is still exactly what was sent. The
+  // fields stay editable while committing, and this box may have been remounted
+  // (worktree switched away and back) — the saved draft is the latest either way.
+  const clearIfUnchanged = (sent: string) => {
+    if ((localStorage.getItem(key) ?? "") !== sent) return;
     setSummary("");
     setDesc("");
     save("", "");
@@ -55,15 +60,16 @@ export function CommitBox({
     if (!ready) return;
     setBusy(true);
     setError(null);
+    const sent = stored(summary, desc);
     commitChanges(repoId, message, push, worktreePath)
       .then((hash) => {
-        clear();
+        clearIfUnchanged(sent);
         onToast(push ? `Committed ${hash} and pushed` : `Committed ${hash}`);
       })
       .catch((e: unknown) => {
         const m = String(e);
         // ponytail: the backend's wording marks "commit landed, push didn't"; keep in sync with commit_changes.
-        if (m.startsWith("Committed ")) clear();
+        if (m.startsWith("Committed ")) clearIfUnchanged(sent);
         setError(m);
         onToast(m.split("\n")[0]);
       })

@@ -31,4 +31,32 @@ assert(bin.length === 1 && bin[0].lines[0].kind === "meta", "binary note kept");
 assert(parseDiff("").length === 0, "empty diff → no hunks");
 const cut = parseDiff(`@@ -1 +1 @@\n-a\n+b\n${DIFF_TRUNCATED}`);
 assert(cut[0].lines.at(-1)?.text === DIFF_TRUNCATED, "truncation marker kept");
+
+// Merge conflict: `git diff` gives a combined diff (two prefix columns, new-side numbers only).
+const cc = parseDiff(
+  [
+    "diff --cc f",
+    "index bd86afe,3b10598..0000000",
+    "--- a/f",
+    "+++ b/f",
+    "@@@ -1,2 -1,2 +1,6 @@@",
+    "  a",
+    "++<<<<<<< HEAD",
+    " +theirs",
+    "++=======",
+    "+ ours",
+    " -gone",
+    "++>>>>>>> o",
+    "",
+  ].join("\n"),
+);
+assert(cc.length === 1 && cc[0].head.startsWith("@@@"), "combined hunk parsed");
+const ccl = cc[0].lines.map((l) => `${l.kind}${l.old}/${l.neu}:${l.text}`).join(" | ");
+assert(
+  ccl ===
+    " /1:a | +/2:<<<<<<< HEAD | +/3:theirs | +/4:======= | +/5:ours | -/:gone | +/6:>>>>>>> o",
+  `combined lines: ${ccl}`,
+);
+const ud = parseDiff("* Unmerged path g\n");
+assert(ud[0]?.lines[0]?.text === "* Unmerged path g", "unmerged-path note kept");
 console.log("parseDiff.check: all assertions passed");
