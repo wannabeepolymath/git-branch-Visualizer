@@ -103,7 +103,7 @@ export function useReviews(
     [repoId, update, onToast],
   );
 
-  /** Start tracking `branch` at its current tip. */
+  /** Start tracking `branch` at its current tip (no-op if already tracked). */
   const track = useCallback(
     async (branch: string) => {
       if (!repoId) return;
@@ -111,7 +111,8 @@ export function useReviews(
       const [st] = await reviewStates(rid, [[branch, branch]]);
       if (!st?.tip) throw new Error(`No branch named '${branch}'`);
       const tip = st.tip;
-      update(rid, (c) => ({ ...c, [branch]: { hash: tip, at: Date.now() } }));
+      // Never reset an existing checkpoint (that would drop its unreviewed commits).
+      update(rid, (c) => (c[branch] ? c : { ...c, [branch]: { hash: tip, at: Date.now() } }));
     },
     [repoId, update],
   );
@@ -160,18 +161,31 @@ export function ReviewsView({
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  // Narrow layout: only show the detail while there's something in it, so
+  // switching to a project with nothing tracked can't strand the user there.
+  const showDetail = detailOpen && !!sel;
   // Viewed files belong to one review pass: keyed by branch + checkpoint + tip.
   const [viewed, setViewed] = useState<{ key: string; paths: Set<string> }>({
     key: "",
     paths: new Set(),
   });
 
-  useEffect(() => setError(null), [repoId]);
+  useEffect(() => {
+    setError(null);
+    setDetailOpen(false);
+  }, [repoId]);
 
   const startTracking = (b: string) => {
     const name = b.trim();
     if (!name) return;
     setError(null);
+    if (checkpoints[name]) {
+      // Re-tracking would reset its checkpoint to the tip, dropping what's unreviewed.
+      setDraft("");
+      setSelected(name);
+      onToast(`Already tracking ${name}`);
+      return;
+    }
     track(name).then(
       () => {
         setDraft("");
@@ -213,7 +227,7 @@ export function ReviewsView({
   };
 
   return (
-    <div className={`splitview grow reviewwrap ${detailOpen ? "detail-open" : ""}`}>
+    <div className={`splitview grow reviewwrap ${showDetail ? "detail-open" : ""}`}>
       <aside className="side reviewSide">
         <div className="bar">
           <h2>Tracked branches</h2>

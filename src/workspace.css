@@ -372,6 +372,7 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
 .workSearchBox .ctrl { width:100% }
 .reviewSide { width:32%; min-width:300px; max-width:386px }
 .reviewSide .scroll { padding:8px }
+.reviewSide>.sidecta { flex:none } /* the list scrolls; the track form never shrinks under the footer */
 .reviewrow { display:flex; width:100%; padding:14px; align-items:flex-start; gap:10px; white-space:normal; text-align:left }
 .reviewrow .stack { gap:4px }
 .reviewrow strong { line-height:1.35; font-size:13.5px }

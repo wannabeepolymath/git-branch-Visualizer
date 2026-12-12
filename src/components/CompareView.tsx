@@ -98,7 +98,11 @@ export function ComparisonBody({
   const [tab, setTab] = useState<"files" | "commits">("files");
   const [sel, setSel] = useState(0);
   const [detailOpen, setDetailOpen] = useState(false);
-  const [diff, setDiff] = useState<{ key: string; text: string | null } | null>(null);
+  // `error`: the last fetch failed — shown alone if there's no text yet, else as a
+  // "may be out of date" note above the text from the previous fetch.
+  const [diff, setDiff] = useState<{ key: string; text: string | null; error?: string } | null>(
+    null,
+  );
   const [rowCap, setRowCap] = useState(ROW_PAGE);
   const key = `${repoId}\n${base}\n${head}`;
 
@@ -132,6 +136,7 @@ export function ComparisonBody({
   const idx = Math.min(sel, Math.max(files.length - 1, 0));
   const f = files[idx];
   const diffKey = f ? `${key}\n${f.path}` : null;
+  const d = diff?.key === diffKey ? diff : null;
 
   // The selected file's diff, refetched on refresh (the refs may have moved).
   useEffect(() => {
@@ -143,7 +148,12 @@ export function ComparisonBody({
         if (live) setDiff({ key: diffKey, text });
       })
       .catch((e: unknown) => {
-        if (live) onToast(String(e));
+        if (live)
+          setDiff((prev) => ({
+            key: diffKey,
+            text: prev?.key === diffKey ? prev.text : null,
+            error: String(e),
+          }));
       });
     return () => {
       live = false;
@@ -160,10 +170,11 @@ export function ComparisonBody({
     return () => window.removeEventListener("keydown", onKey);
   }, [detailOpen]);
 
-  const copy = (text: string, ok: string) => {
-    void navigator.clipboard.writeText(text);
-    onToast(ok);
-  };
+  const copy = (text: string, ok: string) =>
+    void navigator.clipboard.writeText(text).then(
+      () => onToast(ok),
+      (e: unknown) => onToast(`Couldn't copy: ${String(e)}`),
+    );
 
   if (error) {
     return (
@@ -346,7 +357,20 @@ export function ComparisonBody({
                 )}
               </div>
               <div className="scroll diffscroll">
-                <DiffView text={diff?.key === diffKey ? diff.text : null} />
+                {d?.error && d.text === null ? (
+                  <p className="red break-words select-text" style={{ padding: 14 }}>
+                    {d.error}
+                  </p>
+                ) : (
+                  <>
+                    {d?.error && (
+                      <p className="hint orange" style={{ padding: "6px 14px" }} title={d.error}>
+                        Couldn't refresh this diff; it may be out of date.
+                      </p>
+                    )}
+                    <DiffView text={d?.text ?? null} />
+                  </>
+                )}
               </div>
               <div className="bar slim topline">
                 <button
