@@ -262,12 +262,14 @@ fn git_owned(repo: &str, args: &[String]) -> Result<String, String> {
 /// `REF_FORMAT_FAST` (same leading fields); tests use this as ground truth.
 #[cfg(test)]
 const REF_FORMAT: &str =
-    "%(HEAD)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)%00%(subject)";
+    "%(HEAD)%00%(refname:lstrip=2)%00%(upstream:lstrip=2)%00%(upstream:track)%00%(committerdate:unix)%00%(subject)";
 
+/// Names use `lstrip=2`, not `:short`: `:short` disambiguates ("heads/main" when
+/// a tag "main" exists), which matches nothing the frontend compares it with.
 /// The same fields plus the full ref name, object id and upstream ref, which key
 /// the ahead/behind cache; `%(upstream:track)` is left empty (see `get_branches`).
 const REF_FORMAT_FAST: &str =
-    "%(HEAD)%00%(refname:short)%00%(upstream:short)%00%00%(committerdate:unix)%00%(subject)%00%(refname)%00%(objectname)%00%(upstream)";
+    "%(HEAD)%00%(refname:lstrip=2)%00%(upstream:lstrip=2)%00%00%(committerdate:unix)%00%(subject)%00%(refname)%00%(objectname)%00%(upstream)";
 
 const LOG_FORMAT: &str = "%H%x00%P%x00%s%x00%ct%x00%D";
 // Detail: author, then body; the trailing NUL separates it from --name-status.
@@ -1090,6 +1092,18 @@ pub fn push(
 
 const COMPARE_MAX_COMMITS: u32 = 300;
 
+/// `r` as `refs/heads/<r>` when a local branch has that name: git resolves a bare
+/// name to a same-named tag first. Anything else (hash, remote, tag) unchanged.
+fn branch_first(repo: &str, r: &str) -> String {
+    let r = r.trim();
+    let full = format!("refs/heads/{r}");
+    if git(repo, &["show-ref", "--verify", "--quiet", &full]).is_ok() {
+        full
+    } else {
+        r.to_string()
+    }
+}
+
 /// A ref the user typed (or picked) must name a commit, and must not be readable
 /// as an option.
 fn verify_ref(repo: &str, r: &str) -> Result<(), String> {
@@ -1152,7 +1166,7 @@ fn range_log(repo: &str, range: &str) -> Result<Vec<CommitInfo>, String> {
 }
 
 pub fn compare(repo: &str, base: &str, head: &str) -> Result<Comparison, String> {
-    let (base, head) = (base.trim(), head.trim());
+    let (base, head) = (&branch_first(repo, base), &branch_first(repo, head));
     verify_ref(repo, base)?;
     verify_ref(repo, head)?;
     let sym = format!("{base}...{head}");
@@ -1183,10 +1197,11 @@ pub fn compare(repo: &str, base: &str, head: &str) -> Result<Comparison, String>
 // ponytail: filtered by the new path only, so a renamed file diffs as an add;
 // pass the old path too (from name-status) if that matters.
 pub fn diff_range_file(repo: &str, base: &str, head: &str, path: &str) -> Result<String, String> {
-    verify_ref(repo, base)?;
-    verify_ref(repo, head)?;
+    let (base, head) = (branch_first(repo, base), branch_first(repo, head));
+    verify_ref(repo, &base)?;
+    verify_ref(repo, &head)?;
     let spec = literal(path);
-    git_capped(repo, &["diff", &format!("{}...{}", base.trim(), head.trim()), "--", &spec], false)
+    git_capped(repo, &["diff", &format!("{base}...{head}"), "--", &spec], false)
 }
 
 // ---- review checkpoints ----
@@ -1209,6 +1224,7 @@ pub fn review_states(repo: &str, items: &[(String, String)]) -> Vec<ReviewState>
     items
         .iter()
         .map(|(checkpoint, branch)| {
+            let (checkpoint, branch) = (&branch_first(repo, checkpoint), &branch_first(repo, branch));
             let gone = ReviewState { tip: None, new: 0, rewritten: false };
             if verify_ref(repo, branch).is_err() {
                 return gone;
@@ -1276,7 +1292,7 @@ pub fn add_worktree(repo: &str, branch: &str, from: &str) -> Result<String, Stri
     let remote = if local {
         String::new()
     } else {
-        git(repo, &["for-each-ref", "--count=1", "--format=%(refname:short)", &format!("refs/remotes/*/{branch}")])
+        git(repo, &["for-each-ref", "--count=1", "--format=%(refname)", &format!("refs/remotes/*/{branch}")])
             .unwrap_or_default()
             .trim()
             .to_string()
@@ -1832,6 +1848,29 @@ mod tests {
         assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         assert!(push_head(&repo).unwrap_err().contains("detached"));
+    }
+
+    #[test]
+    fn same_named_tag_does_not_shadow_a_branch() {
+        let repo = scratch_repo("tag-shadow");
+        commit(&repo, "a", "1\n", "base");
+        git(&repo, &["tag", "main"]).unwrap();
+        git(&repo, &["tag", "feat"]).unwrap();
+        git(&repo, &["checkout", "-q", "-b", "feat"]).unwrap();
+        git(&repo, &["branch", "--set-upstream-to=refs/heads/main"]).unwrap();
+        commit(&repo, "a", "2\n", "feat 1");
+        git(&repo, &["checkout", "-q", "main"]).unwrap();
+        commit(&repo, "b", "m\n", "main moved");
+
+        let bs = get_branches(&repo, false).unwrap();
+        let names: Vec<_> = bs.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, ["feat", "main"]);
+        assert_eq!(bs[0].upstream.as_deref(), Some("main"));
+        let c = compare(&repo, "main", "feat").unwrap();
+        assert_eq!((c.ahead_total, c.behind_total), (1, 1));
+        assert!(diff_range_file(&repo, "main", "feat", "a").unwrap().contains("+2"));
+        let tip = git(&repo, &["rev-parse", "refs/heads/feat"]).unwrap().trim().to_string();
+        assert_eq!(review_states(&repo, &[("feat".into(), "feat".into())])[0].tip, Some(tip));
     }
 
     #[test]
