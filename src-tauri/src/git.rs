@@ -1201,10 +1201,16 @@ fn range_log(repo: &str, range: &str) -> Result<Vec<CommitInfo>, String> {
     Ok(out.lines().filter_map(parse_log_line).collect())
 }
 
-pub fn compare(repo: &str, base: &str, head: &str) -> Result<Comparison, String> {
-    let (base, head) = (&branch_first(repo, base), &branch_first(repo, head));
+pub fn compare(repo: &str, base_name: &str, head_name: &str) -> Result<Comparison, String> {
+    let (base, head) = (&branch_first(repo, base_name), &branch_first(repo, head_name));
     verify_ref(repo, base)?;
     verify_ref(repo, head)?;
+    // Unrelated histories have no merge base, so no PR-style diff: an empty file
+    // list would read as "these commits change nothing". merge-base exits 1,
+    // silently, for "none"; any other failure is an error of its own.
+    if git_ok(repo, &["merge-base", base, head], true)?.trim().is_empty() {
+        return Err(format!("{} and {} share no history", base_name.trim(), head_name.trim()));
+    }
     let sym = format!("{base}...{head}");
     // Left = only on base (behind), right = only on head (ahead).
     let counts = git(repo, &["rev-list", "--left-right", "--count", &sym, "--"])?;
@@ -1212,20 +1218,15 @@ pub fn compare(repo: &str, base: &str, head: &str) -> Result<Comparison, String>
     let (behind_total, ahead_total) = (n.next().unwrap_or(0), n.next().unwrap_or(0));
     let ahead = range_log(repo, &format!("{base}..{head}"))?;
     let behind = range_log(repo, &format!("{head}..{base}"))?;
-    // Unrelated histories have no merge base; there is no PR-style diff to show.
-    let files = if git(repo, &["merge-base", base, head]).is_ok() {
-        let names = git(repo, &["diff", "--name-status", "-z", "--find-renames", &sym, "--"])?;
-        let mut stats = parse_numstat_z(&git(repo, &["diff", "--numstat", "-z", "--find-renames", &sym, "--"])?);
-        parse_name_status_z(&names)
-            .into_iter()
-            .map(|(status, path)| {
-                let (additions, deletions) = stats.remove(&path).unwrap_or((None, None));
-                FileStat { status, path, additions, deletions }
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let names = git(repo, &["diff", "--name-status", "-z", "--find-renames", &sym, "--"])?;
+    let mut stats = parse_numstat_z(&git(repo, &["diff", "--numstat", "-z", "--find-renames", &sym, "--"])?);
+    let files = parse_name_status_z(&names)
+        .into_iter()
+        .map(|(status, path)| {
+            let (additions, deletions) = stats.remove(&path).unwrap_or((None, None));
+            FileStat { status, path, additions, deletions }
+        })
+        .collect();
     Ok(Comparison { ahead, behind, ahead_total, behind_total, files })
 }
 
@@ -1881,6 +1882,16 @@ mod tests {
         assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         assert!(push_head(&repo).unwrap_err().contains("detached"));
+    }
+
+    #[test]
+    fn compare_of_unrelated_histories_is_an_error() {
+        let repo = scratch_repo("compare-unrelated");
+        commit(&repo, "a", "1", "base");
+        git(&repo, &["checkout", "-q", "--orphan", "other"]).unwrap();
+        commit(&repo, "b", "1", "other root");
+        let err = compare(&repo, "main", "other").unwrap_err();
+        assert_eq!(err, "main and other share no history");
     }
 
     #[test]
