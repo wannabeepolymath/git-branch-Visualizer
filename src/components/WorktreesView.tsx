@@ -133,10 +133,11 @@ export function WorktreesView({
       })),
       {
         label: "Copy path",
-        onClick: () => {
-          void navigator.clipboard.writeText(row.path);
-          onToast("Path copied");
-        },
+        onClick: () =>
+          void navigator.clipboard.writeText(row.path).then(
+            () => onToast("Path copied"),
+            (e: unknown) => onToast(`Couldn't copy: ${String(e)}`),
+          ),
       },
     ];
     if (row.prunable)
@@ -145,7 +146,8 @@ export function WorktreesView({
         onClick: () =>
           void act(pruneWorktrees(repo.id), "Pruned").catch((e: unknown) => onToast(String(e))),
       });
-    else if (!row.isMain)
+    // The project itself may be a linked worktree: removing it would orphan the project entry.
+    else if (!row.isMain && row.path !== repo.path)
       items.push({
         label: "Remove worktree…",
         danger: true,
@@ -176,7 +178,7 @@ export function WorktreesView({
   const row = (repo: RepoInfo, r: Row) => {
     const focused = repo.id === activeRepoId && r.path === focusedPath;
     const name = r.branch ?? r.head.slice(0, 7);
-    const unpublished = !!r.branch && !r.hasUpstream && !r.isMain;
+    const noUpstream = !!r.branch && !r.hasUpstream; // same test as the Unpushed filter
     return (
       <div
         key={r.path}
@@ -222,11 +224,11 @@ export function WorktreesView({
             {r.ahead > 0 && r.behind > 0 && " "}
             {r.behind > 0 && `↓${r.behind}`}
           </span>
-        ) : unpublished ? (
+        ) : noUpstream ? (
           // div, not span: the narrow layout hides span.treeSync icons on clean rows.
-          <div className="treeSync sky" title="No upstream branch">
+          <div className={`treeSync ${r.isMain ? "meta" : "sky"}`} title="No upstream branch">
             <Icon name="push" size={13} />
-            <span className="not-small">Not published</span>
+            <span className="not-small">{r.isMain ? "No upstream" : "Not published"}</span>
           </div>
         ) : r.branch ? (
           <span className="treeSync meta" title="In sync with its upstream">
