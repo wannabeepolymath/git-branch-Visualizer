@@ -19,10 +19,11 @@ import {
 } from "../lib/ipc";
 import { laneColor, layoutGraph, type GraphLayout, type GraphRow } from "../lib/graph";
 import { relTime } from "../lib/relTime";
-import { ContextMenu, Dialog, PromptPopover, type MenuItem } from "./ContextMenu";
+import { ContextMenu, Dialog, PromptPopover, useEscape, type MenuItem } from "./ContextMenu";
 import { DiffView, FileRow } from "./diff";
 import { hueFor } from "./Header";
 import { Icon } from "./Icon";
+import { copyText } from "./Toast";
 
 // Row height matches the prototype's --row (35px); the virtual list needs it fixed.
 const ROW_H = 35;
@@ -90,15 +91,27 @@ function Rail({ row, railW }: { row: GraphRow; railW: number }) {
 
 const refLabel = (r: string) => r.replace(/^tag:\s*/, "");
 
-/** The one ref a row shows: a local branch or tag first, then a remote. */
-/** The ref a row's pill shows: the current branch, else a local one, else any. */
+/** "origin/main" given remote names {origin}; tags and local branches aren't. */
+function isRemoteRef(r: string, remotes: ReadonlySet<string>): boolean {
+  const i = r.indexOf("/");
+  return i > 0 && !r.startsWith("tag:") && remotes.has(r.slice(0, i));
+}
+
+/**
+ * The ref a row's pill shows: the current branch, else a local one, else any.
+ * A bare "HEAD" (the backend sends it only when detached) wins on a commit no
+ * branch points at; otherwise it joins the "+N" list.
+ */
 function pickRef(
   refs: string[],
   remotes: ReadonlySet<string>,
   current: string | null,
 ): string | null {
   const real = refs.filter((r) => r !== "HEAD");
-  return real.find((r) => r === current) ?? real.find((r) => !remotes.has(r)) ?? real[0] ?? null;
+  if (refs.includes("HEAD") && real.every((r) => r.startsWith("tag:"))) return "HEAD";
+  return (
+    real.find((r) => r === current) ?? real.find((r) => !isRemoteRef(r, remotes)) ?? real[0] ?? null
+  );
 }
 
 const ago = (unix: number) => {
@@ -111,6 +124,9 @@ const Inspector = memo(function Inspector({
   repoId,
   hash,
   detail,
+  error,
+  unpushed,
+  onPush,
   onBack,
   onClose,
   onMenu,
@@ -119,6 +135,11 @@ const Inspector = memo(function Inspector({
   repoId: string;
   hash: string;
   detail: CommitDetail | null;
+  /** Why the detail didn't load; null while loading or loaded. */
+  error: string | null;
+  /** "Not pushed to origin/x yet" when this commit is local-only, else null. */
+  unpushed: string | null;
+  onPush: () => void;
   onBack: () => void;
   onClose: () => void;
   onMenu: (e: MouseEvent<HTMLElement>) => void;
@@ -151,10 +172,7 @@ const Inspector = memo(function Inspector({
         <button
           className="btn tight"
           title="Copy commit hash"
-          onClick={() => {
-            void navigator.clipboard.writeText(hash);
-            onToast("Hash copied");
-          }}
+          onClick={() => copyText(hash, "Hash copied", onToast)}
         >
           <Icon name="commit" size={15} />
           <code>{hash.slice(0, 7)}</code>
@@ -169,7 +187,15 @@ const Inspector = memo(function Inspector({
         </button>
       </div>
       {!detail ? (
-        <div className="blank">Loading…</div>
+        error ? (
+          <div className="blank">
+            <Icon name="warn" size={22} />
+            <h2>Couldn’t load this commit</h2>
+            <p className="select-text">{error}</p>
+          </div>
+        ) : (
+          <div className="blank">Loading…</div>
+        )
       ) : (
         <div className="scroll">
           <div className="detailTop select-text">
@@ -191,6 +217,17 @@ const Inspector = memo(function Inspector({
                 {ago(detail.timestamp)}
               </span>
             </div>
+            {unpushed && (
+              <div className="localnote">
+                <Icon name="push" size={14} />
+                <span className="grow" title={unpushed}>
+                  Not pushed yet
+                </span>
+                <button className="btn tight" onClick={onPush}>
+                  Push
+                </button>
+              </div>
+            )}
           </div>
           <div className="bar slim topline">
             <h3 className="grow">
@@ -235,6 +272,9 @@ export const CommitGraph = memo(function CommitGraph({
   remotes,
   currentBranch,
   marks,
+  outgoing,
+  outgoingNote,
+  onPush,
   reviewBranch,
   onMarkReviewed,
   onToast,
@@ -248,12 +288,17 @@ export const CommitGraph = memo(function CommitGraph({
   search: string; // raw text from the search box
   /** Pane header (title bar, search row, uncommitted-changes card). */
   head: ReactNode;
-  /** Remote branch names, so a row's pill prefers a local ref. */
+  /** Remote names ("origin"), so a row's pill prefers a local ref. */
   remotes: ReadonlySet<string>;
   /** The focused worktree's branch: its pill gets a ring and dot. */
   currentBranch: string | null;
   /** Review checkpoints by commit hash → tooltip. */
   marks: ReadonlyMap<string, string>;
+  /** The focused branch's commits its upstream (or any remote) lacks. */
+  outgoing: ReadonlySet<string>;
+  /** Tooltip for those: "Not pushed to origin/x yet" / "Not published yet". */
+  outgoingNote: string;
+  onPush: () => void;
   /** Branch a "Mark reviewed here" checkpoint applies to (the focused one); null hides it. */
   reviewBranch: string | null;
   onMarkReviewed: (hash: string) => void;
@@ -272,6 +317,7 @@ export const CommitGraph = memo(function CommitGraph({
   const [picked, setPicked] = useState<string | null>(null);
   const [narrowOpen, setNarrowOpen] = useState(false);
   const [detail, setDetail] = useState<CommitDetail | null>(null);
+  const [detailErr, setDetailErr] = useState<{ hash: string; msg: string } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; commit: CommitInfo } | null>(null);
   const [refsMenu, setRefsMenu] = useState<{ x: number; y: number; refs: string[] } | null>(null);
   const [prompt, setPrompt] = useState<{ x: number; y: number; hash: string } | null>(null);
@@ -301,7 +347,9 @@ export const CommitGraph = memo(function CommitGraph({
   // Initial load / branch or repo switch: reset everything.
   useEffect(() => {
     let live = true;
-    queryGenRef.current += 1;
+    // A refresh that lands first bumps the generation: this older page must not
+    // overwrite it. Deps don't change on a refresh, so `live` alone can't tell.
+    const gen = ++queryGenRef.current;
     setCommits([]);
     setDone(false);
     setLoading(true);
@@ -311,12 +359,13 @@ export const CommitGraph = memo(function CommitGraph({
     containerRef.current?.scrollTo(0, 0);
     getLog(repoId, refs, 0, pageSize, query)
       .then((cs) => {
-        if (!live) return;
+        if (!live || gen !== queryGenRef.current) return;
         setCommits(cs);
         setDone(cs.length < pageSize);
       })
       .catch((e: unknown) => {
-        if (live) onToast(String(e)); // a superseded search is killed: not news
+        // a superseded search is killed: not news
+        if (live && gen === queryGenRef.current) onToast(String(e));
       })
       .finally(() => {
         if (live) setLoading(false);
@@ -375,25 +424,34 @@ export const CommitGraph = memo(function CommitGraph({
     let live = true;
     getCommit(repoId, shown)
       .then((d) => {
-        if (live) setDetail(d);
+        if (!live) return;
+        setDetail(d);
+        setDetailErr(null);
       })
       .catch((e: unknown) => {
-        if (live) onToast(String(e));
+        if (live) setDetailErr({ hash: shown, msg: String(e) });
       });
     return () => {
       live = false;
     };
-  }, [repoId, shown, refreshKey, onToast]);
+  }, [repoId, shown, refreshKey]);
 
-  // Escape returns the popover from a commit to the graph.
-  useEffect(() => {
-    if (!narrowOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setNarrowOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [narrowOpen]);
+  // The inspector replaces the graph only while it shows something; once it
+  // closes (or a refresh drops its commit) the popover is back on the graph.
+  if (narrowOpen && !shown) setNarrowOpen(false);
+  const detailOpen = narrowOpen && shown !== null;
+  // ≤780 the inspector replaces the graph (workspace.css); wider, it sits beside it.
+  const sideBySide = () => (containerRef.current?.closest(".window")?.clientWidth ?? 0) > 780;
+  const closeInspector = () => {
+    setPicked(null);
+    setNarrowOpen(false);
+  };
+
+  // Escape returns the popover from a commit to the graph (dialogs above it first).
+  useEscape(() => {
+    if (sideBySide()) return false;
+    setNarrowOpen(false);
+  }, detailOpen);
 
   // Searching hides the rail, and a filtered list's missing parents made this
   // quadratic: 415 ms per page at 2,000 results (measured). Otherwise a loaded page
@@ -442,8 +500,8 @@ export const CommitGraph = memo(function CommitGraph({
   // Clicking the open commit again closes the side panel (wide); any click opens
   // it full-size in the popover.
   const pick = (c: CommitInfo) => {
-    const wide = (containerRef.current?.closest(".window")?.clientWidth ?? 0) > 780;
-    setPicked(wide && c.hash === shown ? null : c.hash);
+    if (sideBySide() && c.hash === shown) return closeInspector();
+    setPicked(c.hash);
     setNarrowOpen(true);
   };
 
@@ -452,10 +510,7 @@ export const CommitGraph = memo(function CommitGraph({
     setMenu({ x: e.clientX, y: e.clientY, commit: c });
   };
 
-  const copy = (text: string, ok: string) => {
-    void navigator.clipboard.writeText(text);
-    onToast(ok);
-  };
+  const copy = (text: string, ok: string) => copyText(text, ok, onToast);
 
   const menuItems = (m: { x: number; y: number; commit: CommitInfo }): MenuItem[] => [
     { label: "Copy hash", onClick: () => copy(m.commit.hash, "Hash copied") },
@@ -498,13 +553,15 @@ export const CommitGraph = memo(function CommitGraph({
     const row = rows[i]; // undefined while searching (no layout)
     if (!c) break;
     const ref = pickRef(c.refs, remotes, currentBranch);
-    const others = c.refs.filter((r) => r !== "HEAD" && r !== ref);
+    const others = c.refs.filter((r) => r !== ref);
     const name = ref && refLabel(ref);
     const isTag = ref?.startsWith("tag:") ?? false;
+    const detached = ref === "HEAD";
     const current = ref !== null && ref === currentBranch;
     // With the rail, a pill takes its lane's colour; without, tag/current/other tones.
-    const tone = row ? "" : isTag ? "orange" : current ? "green" : "sky";
+    const tone = row ? "" : isTag || detached ? "orange" : current ? "green" : "sky";
     const mark = marks.get(c.hash);
+    const unpushed = outgoing.has(c.hash);
     visible.push(
       <div
         key={c.hash}
@@ -515,6 +572,11 @@ export const CommitGraph = memo(function CommitGraph({
         <button className="grow" title={c.subject} onClick={() => pick(c)}>
           {row ? <Rail row={row} railW={railW} /> : <Icon name="commit" size={15} />}
           <span className="name">{c.subject}</span>
+          {unpushed && (
+            <span className="ckpt green" role="img" aria-label={outgoingNote} title={outgoingNote}>
+              <Icon name="push" size={12} />
+            </span>
+          )}
           {mark && (
             <span className="ckpt sky" title={mark}>
               <Icon name="pinmark" size={12} />
@@ -525,11 +587,15 @@ export const CommitGraph = memo(function CommitGraph({
           <button
             className={`chip ${tone} ${current ? "current" : ""}`}
             style={row ? { color: laneColor(row.lane) } : undefined}
-            title={`${current ? "Current branch · " : ""}${c.refs.map(refLabel).join(", ")}\nClick to copy`}
-            onClick={() => copy(name!, "Name copied")}
+            title={
+              detached
+                ? `Detached HEAD — checked out here, not on a branch\nClick to copy the hash`
+                : `${current ? "Current branch · " : ""}${c.refs.map(refLabel).join(", ")}\nClick to copy`
+            }
+            onClick={() => (detached ? copy(c.hash, "Hash copied") : copy(name!, "Name copied"))}
           >
             {current && <i className="pip green" />}
-            <Icon name={isTag ? "tag" : "branch"} size={11} />
+            <Icon name={isTag ? "tag" : detached ? "commit" : "branch"} size={11} />
             <span className="name">{name}</span>
           </button>
         )}
@@ -558,7 +624,7 @@ export const CommitGraph = memo(function CommitGraph({
   }
 
   return (
-    <div className={`view ${narrowOpen ? "detail-open" : ""}`}>
+    <div className={`view ${detailOpen ? "detail-open" : ""}`}>
       <div className="stack grow graphPane">
         {head}
         {/* Container stays mounted across empty/loading states so the ResizeObserver keeps tracking. */}
@@ -597,11 +663,13 @@ export const CommitGraph = memo(function CommitGraph({
           repoId={repoId}
           hash={shown}
           detail={detail?.hash === shown ? detail : null}
-          onBack={() => setNarrowOpen(false)}
-          onClose={() => {
-            setPicked(null);
-            setNarrowOpen(false);
-          }}
+          error={detailErr?.hash === shown ? detailErr.msg : null}
+          unpushed={outgoing.has(shown) ? outgoingNote : null}
+          onPush={onPush}
+          // Back returns to the graph: in the popover by leaving the commit picked
+          // (its row stays highlighted); beside the graph by closing the panel.
+          onBack={() => (sideBySide() ? closeInspector() : setNarrowOpen(false))}
+          onClose={closeInspector}
           onMenu={(e) => {
             const c = commits.find((x) => x.hash === shown);
             const r = e.currentTarget.getBoundingClientRect();
@@ -621,13 +689,15 @@ export const CommitGraph = memo(function CommitGraph({
           items={refsMenu.refs.map((r) => ({
             label: refLabel(r),
             meta:
-              r === currentBranch
-                ? "current"
-                : r.startsWith("tag:")
-                  ? "tag"
-                  : remotes.has(r)
-                    ? "remote"
-                    : "branch",
+              r === "HEAD"
+                ? "detached"
+                : r === currentBranch
+                  ? "current"
+                  : r.startsWith("tag:")
+                    ? "tag"
+                    : isRemoteRef(r, remotes)
+                      ? "remote"
+                      : "branch",
             onClick: () => copy(refLabel(r), "Name copied"),
           }))}
           onClose={() => setRefsMenu(null)}

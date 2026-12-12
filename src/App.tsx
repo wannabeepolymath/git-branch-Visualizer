@@ -10,6 +10,7 @@ import {
   onRepoChanged,
   onTrayMenu,
   onWindowShown,
+  outgoingCommits,
   pickRepoFolder,
   recenterWindow,
   setActiveRepo,
@@ -105,7 +106,14 @@ export default function App() {
     setPrevRepoId(repoId);
     setSelectedRefs([]);
     setComparePair(null);
-    setFocusedWorktree(""); // re-defaults to the new repo's main worktree on next fetch
+    // The old project's lists would show (and their menus act on the new repo
+    // id) until the new ones load.
+    setBranches([]);
+    setWorktrees([]);
+    // A worktree picked in the Worktrees tab is the target from the first render
+    // (the listing still validates it); otherwise "" re-defaults on next fetch.
+    const want = pendingFocus.current;
+    setFocusedWorktree(want && want.repoId === repoId ? want.path : "");
   }
 
   // When the last refresh was triggered (unix ms). A watcher event for a change
@@ -145,10 +153,49 @@ export default function App() {
     },
     [focusedBranch, markReviewed, show],
   );
+  // Remote names ("origin"), from remote branches and upstreams — remote branches
+  // aren't listed when "Show remote branches" is off, but the log still has them.
   const remotes = useMemo(
-    () => new Set(branches.filter((b) => b.isRemote).map((b) => b.name)),
+    () =>
+      new Set([
+        "origin",
+        ...branches.flatMap((b) => {
+          const r = b.isRemote ? b.name : b.upstream;
+          return r?.includes("/") ? [r.slice(0, r.indexOf("/"))] : [];
+        }),
+      ]),
     [branches],
   );
+
+  // The focused branch's commits that aren't on its upstream (or, unpublished,
+  // on any remote) — History marks them. None to ask about when in sync.
+  const outBranch = focusedBranchInfo;
+  const outKey =
+    repoId && outBranch && (!outBranch.upstream || outBranch.ahead > 0)
+      ? `${repoId}\n${outBranch.name}\n${outBranch.upstream ?? ""}`
+      : null;
+  const [outgoing, setOutgoing] = useState<{ key: string; hashes: string[] } | null>(null);
+  useEffect(() => {
+    if (!outKey || !repoId || !outBranch) return;
+    let live = true;
+    outgoingCommits(repoId, outBranch.name, outBranch.upstream).then(
+      (hashes) => {
+        if (live)
+          setOutgoing((cur) =>
+            cur?.key === outKey && sameJson(cur.hashes, hashes) ? cur : { key: outKey, hashes },
+          );
+      },
+      () => {}, // ponytail: the marker is a hint; a failure just shows none (no toast per refresh)
+    );
+    return () => {
+      live = false;
+    };
+  }, [outKey, outBranch?.ahead, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const outHashes = outgoing?.key === outKey ? outgoing.hashes : null;
+  const outgoingSet = useMemo(() => new Set(outHashes), [outHashes]);
+  const outgoingNote = outBranch?.upstream
+    ? `Not pushed to ${outBranch.upstream} yet`
+    : "Not published yet";
   const marks = useMemo(
     () =>
       new Map(
@@ -593,6 +640,9 @@ export default function App() {
                 remotes={remotes}
                 currentBranch={focusedBranch}
                 marks={marks}
+                outgoing={outgoingSet}
+                outgoingNote={outgoingNote}
+                onPush={sync.doPush}
                 reviewBranch={focusedBranch}
                 onMarkReviewed={markFocusedReviewed}
                 onToast={show}

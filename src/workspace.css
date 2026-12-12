@@ -62,7 +62,7 @@ h3 { font-size:13px; line-height:1.45 }
 .chip { background:color-mix(in srgb,currentColor 11%,transparent) }
 .chip .name { max-width:148px }
 .top { padding:0 14px; height:54px; flex:none; gap:4px; background:var(--panel); border-bottom:1px solid var(--line) }
-.projects { display:flex; align-items:center; gap:4px; flex:none }
+.projects { display:flex; align-items:center; gap:4px; flex:0 1 auto; min-width:0 } /* shrinks and scrolls (overflow-x in Header) so controls stay in the window */
 .repo { position:relative; padding:4px; max-width:176px; height:32px }
 .repo[aria-current] { background:var(--active); padding-right:10px; font-weight:570 }
 .monogram,.avatar { display:inline-grid; place-items:center; flex:none; width:23px; height:23px; font-size:11px; font-weight:670; line-height:1; letter-spacing:-.25px; border-radius:6px; color:#111416; background:var(--t) }
@@ -134,7 +134,7 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
 .commitrow { display:flex; min-width:0; gap:8px; height:var(--row); align-items:center; padding:0 9px; margin:0 8px; border-radius:6px; font-size:13px }
 .commitrow:first-child { margin-top:1px }
 .commitrow button.grow { justify-content:flex-start; gap:8px; min-width:0; padding-right:2px; height:100%; text-align:left; font-weight:430 }
-.commitrow .rail { height:100%; flex:none; overflow:visible }
+.commitrow .rail { height:100%; flex:none; overflow:hidden } /* lanes past the capped rail width clip, not paint over subjects */
 .commitrow .hash,.when { color:var(--sub); font-size:11.5px; text-align:right }
 .commitrow .hash { height:22px; padding:0 3px; border-radius:4px }
 .when { width:23px; flex:none }
@@ -227,7 +227,7 @@ select { appearance:auto; width:auto; max-width:100%; font-size:12px; padding:5p
 }
 @container app (max-width:392px) {
  .nav .route { font-size:11.5px }
- .top .projects .repo:nth-child(4):not([aria-current]), .nav .route .count { display:none }
+ .nav .route .count { display:none }
  .nav { padding:0 6px }
  .commitrow .chip .name { max-width:63px }
  .working .stat { display:none }
