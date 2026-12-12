@@ -780,18 +780,18 @@ fn search(repo: &str, args: &[String], key: String) -> Result<String, String> {
 
 pub fn get_commit(repo: &str, hash: &str) -> Result<CommitDetail, String> {
     // One spawn for metadata and file list: SHOW_FORMAT ends in a NUL, after which
-    // git prints the --name-status lines.
+    // git prints the --name-status entries.
     // --diff-merges=first-parent: plain `git show` uses the combined diff for
     // merges, which lists (almost) no files; the diff vs the first parent is
     // what the detail panel should show. No effect on non-merge commits.
-    // ponytail: line-based parse. core.quotepath=false (see git_full) gives
-    // verbatim non-ASCII paths, but git still escapes control characters, so a
-    // filename containing a newline still breaks this — pass -z if that shows up.
+    // -z: core.quotepath=false (see git_full) leaves non-ASCII alone, but git
+    // still C-quotes paths with '"', '\\' or control characters.
     let out = git(
         repo,
         &[
             "show",
             "--name-status",
+            "-z",
             "--diff-merges=first-parent",
             &format!("--format={SHOW_FORMAT}"),
             hash,
@@ -810,19 +810,10 @@ pub fn get_commit(repo: &str, hash: &str) -> Result<CommitDetail, String> {
     };
     let (author_name, author_email) = (f[5].to_string(), f[6].to_string());
     let body = f[7].trim_end().to_string();
-    let files = f[8]
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| {
-            let mut parts = l.split('\t');
-            let status = parts.next()?.chars().next()?.to_string();
-            let path = parts.last().unwrap_or("").to_string(); // new name for renames
-            if path.is_empty() {
-                None
-            } else {
-                Some(FileChange { status, path })
-            }
-        })
+    // The file list follows the format's NUL after a "\0\n" separator.
+    let files = parse_name_status_z(f[8].trim_start_matches(['\0', '\n']))
+        .into_iter()
+        .map(|(status, path)| FileChange { status, path })
         .collect();
 
     Ok(CommitDetail { commit, author_name, author_email, body, files })
@@ -1867,6 +1858,30 @@ mod tests {
         assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         assert!(push_head(&repo).unwrap_err().contains("detached"));
+    }
+
+    #[test]
+    fn quoted_paths_come_back_raw() {
+        let repo = scratch_repo("quoted-paths");
+        let names = ["a\"b.txt", "café.txt", "tab\tx.txt", "back\\slash.txt"];
+        for n in names {
+            std::fs::write(std::path::Path::new(&repo).join(n), "x\n").unwrap();
+        }
+        git(&repo, &["add", "."]).unwrap();
+        git(&repo, &["commit", "-q", "-m", "odd names\n\nbody"]).unwrap();
+        let d = get_commit(&repo, "HEAD").unwrap();
+        assert_eq!(d.body, "body");
+        let mut got: Vec<_> = d.files.iter().map(|f| (f.status.as_str(), f.path.as_str())).collect();
+        got.sort();
+        let mut want: Vec<_> = names.iter().map(|n| ("A", *n)).collect();
+        want.sort();
+        assert_eq!(got, want);
+        for n in names {
+            assert!(diff_commit_file(&repo, "HEAD", n).unwrap().contains("+x"), "{n}");
+        }
+        // An empty commit lists no files rather than failing to parse.
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "empty"]).unwrap();
+        assert!(get_commit(&repo, "HEAD").unwrap().files.is_empty());
     }
 
     #[test]
