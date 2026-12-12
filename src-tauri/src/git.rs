@@ -1348,7 +1348,7 @@ pub fn prune_worktrees(repo: &str) -> Result<(), String> {
 /// its linked worktrees. Used to check a candidate worktree belongs to a given repo.
 pub fn common_dir(path: &str) -> Result<String, String> {
     let out = git(path, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-    Ok(out.trim().to_string())
+    Ok(out.strip_suffix('\n').unwrap_or(&out).to_string())
 }
 
 /// Validate `path` is inside a work tree and return the repo top-level path.
@@ -1357,8 +1357,9 @@ pub fn resolve_toplevel(path: &str) -> Result<String, String> {
     if inside.trim() != "true" {
         return Err("not a git working tree".to_string());
     }
+    // Only the newline: "repo " is a different folder from "repo".
     let top = git(path, &["rev-parse", "--show-toplevel"])?;
-    Ok(top.trim().to_string())
+    Ok(top.strip_suffix('\n').unwrap_or(&top).to_string())
 }
 
 #[cfg(test)]
@@ -1858,6 +1859,15 @@ mod tests {
         assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         assert!(push_head(&repo).unwrap_err().contains("detached"));
+    }
+
+    #[test]
+    fn repo_path_keeps_trailing_whitespace() {
+        let repo = scratch_repo("trailing-space ");
+        commit(&repo, "a", "1", "base");
+        let top = resolve_toplevel(&repo).unwrap();
+        assert!(top.ends_with("bv-git-test-trailing-space "), "{top:?}");
+        assert!(common_dir(&top).unwrap().ends_with("bv-git-test-trailing-space /.git"));
     }
 
     #[test]
