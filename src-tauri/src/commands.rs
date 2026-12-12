@@ -566,6 +566,18 @@ pub async fn prune_worktrees(state: State<'_, AppState>, repo_id: String) -> Res
     git::prune_worktrees(&path)
 }
 
+/// Commits on `branch` its upstream doesn't have yet (see git::outgoing_commits).
+#[tauri::command]
+pub async fn outgoing_commits(
+    state: State<'_, AppState>,
+    repo_id: String,
+    branch: String,
+    upstream: Option<String>,
+) -> Result<Vec<String>, String> {
+    let path = state.repo_path(&repo_id)?;
+    git::outgoing_commits(&path, &branch, upstream.as_deref())
+}
+
 /// Each (checkpoint commit, branch) pair's tip and new-commit count.
 #[tauri::command]
 pub async fn review_states(

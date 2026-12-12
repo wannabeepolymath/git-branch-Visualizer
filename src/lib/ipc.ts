@@ -323,6 +323,14 @@ export interface ReviewState {
 }
 
 /** For each [checkpoint commit, branch]: tip and commits since. [b, b] just resolves b's tip. */
+/** Hashes on local `branch` that `upstream` lacks, newest first (max 1,000). With
+ *  no upstream: the commits no remote-tracking branch has. */
+export const outgoingCommits = (
+  repoId: string,
+  branch: string,
+  upstream: string | null,
+): Promise<string[]> => invoke("outgoing_commits", { repoId, branch, upstream });
+
 export const reviewStates = (repoId: string, items: [string, string][]): Promise<ReviewState[]> =>
   invoke("review_states", { repoId, items });
 

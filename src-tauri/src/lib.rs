@@ -110,6 +110,7 @@ pub fn run() {
             commands::remove_worktree,
             commands::prune_worktrees,
             commands::review_states,
+            commands::outgoing_commits,
             commands::get_platform_info,
         ])
         .on_window_event(|window, event| {

@@ -1205,6 +1205,25 @@ pub fn review_states(repo: &str, items: &[(String, String)]) -> Vec<ReviewState>
         .collect()
 }
 
+/// Commits on local `branch` that its upstream doesn't have yet (newest first,
+/// at most 1,000). Without a usable upstream (unpublished, or gone after a
+/// prune) it's the commits no remote-tracking branch has.
+pub fn outgoing_commits(repo: &str, branch: &str, upstream: Option<&str>) -> Result<Vec<String>, String> {
+    let local = format!("refs/heads/{}", branch.trim());
+    verify_ref(repo, &local)?;
+    let mut args = vec!["rev-list", "--max-count=1000", local.as_str()];
+    let not_up;
+    match upstream.filter(|u| verify_ref(repo, u).is_ok()) {
+        Some(u) => {
+            not_up = format!("^{}", u.trim());
+            args.push(&not_up);
+        }
+        None => args.extend(["--not", "--remotes"]),
+    }
+    args.push("--");
+    Ok(git(repo, &args)?.lines().map(str::to_string).collect())
+}
+
 // ---- worktree management ----
 
 /// Where a new worktree for `branch` goes: beside the repo, "<repo>-<branch>"
@@ -1907,5 +1926,25 @@ mod tests {
 
         let gone = &review_states(&repo, &[(seen, "deleted-branch".into())])[0];
         assert_eq!(gone.tip, None);
+    }
+
+    #[test]
+    fn outgoing_commits_lists_what_upstream_lacks() {
+        let repo = scratch_repo("outgoing");
+        commit(&repo, "a", "1", "base");
+        git(&repo, &["branch", "up"]).unwrap();
+        commit(&repo, "a", "2", "local 1");
+        commit(&repo, "a", "3", "local 2");
+        let out = outgoing_commits(&repo, "main", Some("up")).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0], git(&repo, &["rev-parse", "HEAD"]).unwrap().trim());
+        // In sync: nothing outgoing.
+        assert!(outgoing_commits(&repo, "up", Some("up")).unwrap().is_empty());
+        // No usable upstream and no remotes: every commit is local-only.
+        assert_eq!(outgoing_commits(&repo, "main", Some("gone/main")).unwrap().len(), 3);
+        // A tag with the branch's name doesn't hijack the lookup.
+        git(&repo, &["tag", "up", "HEAD"]).unwrap();
+        assert!(outgoing_commits(&repo, "up", Some("refs/heads/up")).unwrap().is_empty());
+        assert!(outgoing_commits(&repo, "nope", None).is_err());
     }
 }
