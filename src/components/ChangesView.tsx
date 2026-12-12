@@ -10,6 +10,7 @@ import {
 } from "../lib/ipc";
 import { CommitBox } from "./CommitBox";
 import { DiffView, FileRow, statusColor } from "./diff";
+import { parseDiff } from "../lib/parseDiff";
 import { Icon } from "./Icon";
 
 /**
@@ -104,7 +105,9 @@ export function ChangesView({
 }) {
   const [picked, setPicked] = useState<Key | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
-  const [diff, setDiff] = useState<{ key: Key; text: string | null } | null>(null);
+  // `error` with no text: the load failed; with text: a refresh failed, so the
+  // text shown may be out of date.
+  const [diff, setDiff] = useState<{ key: Key; text: string | null; error?: string } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   // ponytail: rows rendered per section. Rendering all of a 60k-file status at once
   // froze the UI; virtualize the list if paging through "Show more" gets tedious.
@@ -151,7 +154,12 @@ export function ChangesView({
         if (live) setDiff({ key: selKey, text });
       })
       .catch((e: unknown) => {
-        if (live) onToast(String(e));
+        if (live)
+          setDiff((d) => ({
+            key: selKey,
+            text: d?.key === selKey ? d.text : null,
+            error: String(e),
+          }));
       });
     return () => {
       live = false;
@@ -164,8 +172,8 @@ export function ChangesView({
     setPending((p) => {
       if (!p) return null;
       if (p.id === "all:staged") return status.staged.length > 0 ? p : null;
-      if (p.id === "all:unstaged") return status.unstaged.length > 0 ? p : null;
-      return find(p.id) ? p : null;
+      if (p.id === "all:unstaged") return status.unstaged.some((f) => f.status !== "U") ? p : null;
+      return find(p.id.replace(/^discard:/, "")) ? p : null;
     });
   }, [status]); // eslint-disable-line react-hooks/exhaustive-deps
   // ...but a TARGET switch invalidates all of it. `run` captured repoId/worktreePath
@@ -179,6 +187,12 @@ export function ChangesView({
     setActionError(null);
     setRowCap(ROW_PAGE);
   }, [repoId, worktreePath]);
+
+  // Nothing left to show (e.g. the last file discarded): back to the list, since the
+  // empty pane has no Back button and the list would stay hidden behind it.
+  useEffect(() => {
+    if (status && !selKey) setDetailOpen(false);
+  }, [status, selKey]);
 
   // Escape returns the popover from a diff to the list.
   useEffect(() => {
@@ -329,7 +343,8 @@ export function ChangesView({
     </>
   );
 
-  const hunks = diff?.text ? (diff.text.match(/^@@/gm)?.length ?? 0) : 0;
+  const shown = diff?.key === selKey ? diff : null;
+  const hunks = shown?.text ? parseDiff(shown.text).filter((h) => h.head).length : 0;
   const selStaged = selKey?.startsWith("s:") ?? false;
 
   return (
@@ -374,8 +389,17 @@ export function ChangesView({
                 })}
                 {section("unstaged", "Unstaged", unstaged, {
                   label: "Stage all",
-                  // Stage current changes from the root; cached paths may have disappeared.
-                  run: () => act(stageFiles(repoId, ["."], worktreePath), "Staged all"),
+                  // Exactly the listed paths: "." would also `git add` (= mark resolved)
+                  // the Unmerged files, committing their conflict markers.
+                  run: () =>
+                    act(
+                      stageFiles(
+                        repoId,
+                        unstaged.map((f) => f.path),
+                        worktreePath,
+                      ),
+                      "Staged all",
+                    ),
                 })}
               </>
             )}
@@ -415,7 +439,9 @@ export function ChangesView({
               <strong className="ellipsis grow" title={sel.path}>
                 {sel.path}
               </strong>
-              {sel.status === "U" ? (
+              {pending?.id === selKey ? (
+                confirmUI(pending)
+              ) : sel.status === "U" ? (
                 <button className="btn bordered" onClick={() => stage(sel, selKey)}>
                   Mark resolved
                 </button>
@@ -429,7 +455,15 @@ export function ChangesView({
               )}
             </div>
             <div className="scroll diffscroll">
-              <DiffView text={diff?.key === selKey ? diff.text : null} />
+              {shown?.error && shown.text === null ? (
+                <div className="blank">
+                  <p className="red break-words whitespace-pre-wrap select-text">
+                    Couldn't load this diff: {shown.error}
+                  </p>
+                </div>
+              ) : (
+                <DiffView text={shown?.text ?? null} />
+              )}
             </div>
             <div className="bar slim topline">
               {sel.status === "U" ? (
@@ -441,10 +475,16 @@ export function ChangesView({
                   {selStaged ? "Staged" : "Unstaged"} · {hunks} {hunks === 1 ? "hunk" : "hunks"}
                 </span>
               )}
+              {shown?.error && shown.text !== null && (
+                <span className="meta orange" title={shown.error}>
+                  · refresh failed, may be out of date
+                </span>
+              )}
               <div className="grow" />
               {pending?.id === `discard:${selKey}`
                 ? confirmUI(pending)
-                : !selStaged && (
+                : !selStaged &&
+                  sel.status !== "U" && (
                     <button
                       className="btn tight"
                       onClick={() =>
