@@ -140,7 +140,7 @@ export const BranchPane = memo(function BranchPane({
     const items: MenuItem[] = [
       {
         label: "Checkout",
-        onClick: () => run(checkout(repoId, target, worktreeArg), `Checked out ${target}`),
+        onClick: () => run(checkout(repoId, b.name, worktreeArg), `Checked out ${target}`),
       },
       {
         label: "New branch from here…",

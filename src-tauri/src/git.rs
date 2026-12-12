@@ -970,8 +970,29 @@ pub fn discard(repo: &str, paths: &[String], untracked: bool) -> Result<(), Stri
 
 /// Check out a ref. The trailing `--` forces `ref_name` to be read as a revision:
 /// a branch that also names a directory ("docs") is otherwise rejected as
-/// ambiguous. DWIM (creating a local branch tracking origin/<name>) still applies.
+/// ambiguous. A remote branch ("team/topic") switches to the same-named local
+/// branch when there is one, else creates it tracking exactly that remote branch:
+/// git's DWIM on the bare name would track checkout.defaultRemote's copy instead
+/// (or refuse when several remotes have one).
 pub fn checkout(repo: &str, ref_name: &str) -> Result<(), String> {
+    let has = |r: &str| git(repo, &["show-ref", "--verify", "--quiet", r]).is_ok();
+    let remote_ref = format!("refs/remotes/{ref_name}");
+    if !has(&format!("refs/heads/{ref_name}")) && has(&remote_ref) {
+        let remotes = git(repo, &["remote"])?;
+        // The shortest rest = the longest matching remote name ("my/fork").
+        let local = remotes
+            .lines()
+            .filter_map(|r| ref_name.strip_prefix(r)?.strip_prefix('/'))
+            .min_by_key(|n| n.len());
+        if let Some(local) = local {
+            return if has(&format!("refs/heads/{local}")) {
+                git(repo, &["checkout", local, "--"])
+            } else {
+                git(repo, &["checkout", "-b", local, "--track", &remote_ref, "--"])
+            }
+            .map(|_| ());
+        }
+    }
     git(repo, &["checkout", ref_name, "--"]).map(|_| ())
 }
 
@@ -1811,6 +1832,36 @@ mod tests {
         assert_eq!(git(&remote, &["rev-parse", "feat/x"]).unwrap(), head);
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         assert!(push_head(&repo).unwrap_err().contains("detached"));
+    }
+
+    #[test]
+    fn checkout_remote_branch_tracks_exactly_that_remote() {
+        let repo = scratch_repo("checkout-remote");
+        commit(&repo, "a", "1", "base");
+        for r in ["origin", "team", "my/fork"] {
+            git(&repo, &["remote", "add", r, "/nonexistent"]).unwrap();
+        }
+        git(&repo, &["update-ref", "refs/remotes/origin/topic", "HEAD"]).unwrap();
+        commit(&repo, "a", "2", "team work");
+        git(&repo, &["update-ref", "refs/remotes/team/topic", "HEAD"]).unwrap();
+        git(&repo, &["update-ref", "refs/remotes/my/fork/feat/x", "HEAD"]).unwrap();
+        git(&repo, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
+        git(&repo, &["config", "checkout.defaultRemote", "origin"]).unwrap();
+        let at = |r: &str| git(&repo, &["rev-parse", "--abbrev-ref", r]).unwrap().trim().to_string();
+
+        checkout(&repo, "team/topic").unwrap();
+        assert_eq!((at("HEAD"), at("@{u}")), ("topic".into(), "team/topic".into()));
+        assert_eq!(at("HEAD^{commit}") , at("team/topic^{commit}"));
+        // A local branch of that name exists: switch to it, tracking untouched.
+        checkout(&repo, "main").unwrap();
+        checkout(&repo, "origin/topic").unwrap();
+        assert_eq!((at("HEAD"), at("@{u}")), ("topic".into(), "team/topic".into()));
+        // A remote whose name has a slash.
+        checkout(&repo, "my/fork/feat/x").unwrap();
+        assert_eq!((at("HEAD"), at("@{u}")), ("feat/x".into(), "my/fork/feat/x".into()));
+        // Plain local branches still check out as before.
+        checkout(&repo, "main").unwrap();
+        assert_eq!(at("HEAD"), "main");
     }
 
     #[test]
