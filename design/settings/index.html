@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings directions</title>
+<link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="comments.css">
+</head>
+<body>
+<div id="app">
+  <header class="pg-head">
+    <div>
+      <h1>Settings — three directions</h1>
+      <p>Every control works. Picking a theme in any design repaints all three. Press <kbd>C</kbd> to pin a comment.</p>
+    </div>
+    <div class="seg" role="radiogroup" aria-label="Window width" id="pg-width">
+      <button data-w="420" class="on">420 × 560 popover</button>
+      <button data-w="760">Wide window</button>
+    </div>
+  </header>
+  <main class="grid" id="pg-main"></main>
+</div>
+<script src="app.js"></script>
+<script src="comments.js"></script>
+</body>
+</html>

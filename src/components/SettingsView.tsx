@@ -17,7 +17,7 @@ import {
 } from "../lib/ipc";
 import { PromptPopover } from "./ContextMenu";
 import { IconButton, Monogram, tildePath } from "./Header";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 
 const MODIFIER_KEYS = new Set(["Control", "Alt", "Shift", "Meta"]);
 
@@ -144,6 +144,20 @@ const COMMAND_GROUPS: { group: string; items: { action: string; cmd: string }[] 
     items: [{ action: "Open (↗)", cmd: "your selected Worktrees command" }],
   },
 ];
+const SECTIONS = [
+  { id: "appearance", label: "Appearance", icon: "eye" },
+  { id: "repos", label: "Repositories", icon: "folder" },
+  { id: "general", label: "General", icon: "settings" },
+  { id: "graph", label: "Graph", icon: "graph" },
+  { id: "open", label: "Open worktrees", icon: "open" },
+  { id: "updates", label: "Updates", icon: "pull" },
+  { id: "git", label: "Git commands", icon: "terminal" },
+] as const satisfies readonly { id: string; label: string; icon: IconName }[];
+type Section = (typeof SECTIONS)[number]["id"];
+// Module scope so reopening Settings returns to the section you left.
+// ponytail: per session only; persist in Settings if people want it across restarts.
+let lastSection: Section = "appearance";
+
 /** One labelled on/off row. */
 function Toggle({
   title,
@@ -185,7 +199,7 @@ type UpdateStatus =
   | { kind: "error"; msg: string };
 
 // Update state lives at module scope because the operation outlives the panel:
-// collapsing the section, the Header back arrow and "Add repository" (which sends
+// switching sections, the Header back arrow and "Add repository" (which sends
 // the view back to main) all unmount UpdatesBody, while the Rust-side download
 // keeps running and swaps the bundle regardless. Component state would come back
 // as "idle" — no pending-restart row, and a second concurrent install one click
@@ -200,8 +214,8 @@ function setShared(s: UpdateStatus) {
 // Last tray-click counter each of the two effects below acted on. React runs every
 // effect on mount whatever its deps say — deps only gate re-runs — so a counter with
 // no record of what was consumed would replay the last click on every Settings mount:
-// an unasked-for network check and the Updates section forced open over the user's
-// persisted collapse. Two trackers because child effects run before the parent's, and
+// an unasked-for network check and Settings forced onto Updates over the user's
+// chosen section. Two trackers because child effects run before the parent's, and
 // one shared tracker would let UpdatesBody swallow the trigger that reveals the section.
 let openHandled = 0;
 let checkHandled = 0;
@@ -366,12 +380,21 @@ export function SettingsView({
     null,
   );
   const [recording, setRecording] = useState(false);
-  // The tray's "Check for updates" item: bring the Updates rows into view
-  // (UpdatesBody runs the check once mounted).
+  // An unhandled tray "Check for updates" click opens straight on Updates, so the
+  // first paint isn't the remembered section flashing before the switch.
+  const [section, setSection] = useState<Section>(() =>
+    checkUpdates > openHandled ? "updates" : lastSection,
+  );
+  const showSection = (id: Section) => {
+    lastSection = id;
+    setSection(id);
+  };
+  // The tray's "Check for updates" item: switch to Updates, which mounts
+  // UpdatesBody, and that runs the check.
   useEffect(() => {
     if (checkUpdates > openHandled) {
       openHandled = checkUpdates;
-      document.getElementById("updates")?.scrollIntoView({ block: "center" });
+      showSection("updates");
     }
   }, [checkUpdates]);
   const [cppText, setCppText] = useState(String(settings.commitsPerPage));
@@ -460,235 +483,264 @@ export function SettingsView({
 
   const theme = normalizeTheme(settings.theme);
 
+  const sections: Record<Section, ReactNode> = {
+    appearance: (
+      <>
+        <p className="meta lede">Applies to every window.</p>
+        <div className="themes">
+          {THEME_NAMES.map((t) => {
+            const m = THEME_META[t];
+            return (
+              <button
+                key={t}
+                className={`theme ${theme === t ? "chosen" : ""}`}
+                aria-pressed={theme === t}
+                onClick={() => void patch({ theme: t })}
+              >
+                <span className="swatch" style={{ background: m.swatch[0] }}>
+                  {m.swatch.slice(1).map((c) => (
+                    <i key={c} style={{ background: c }} />
+                  ))}
+                </span>
+                <span className="stack" style={{ minWidth: 0 }}>
+                  <b className="ellipsis">{m.label}</b>
+                  <span className="meta ellipsis">{m.blurb}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </>
+    ),
+    repos: (
+      <>
+        <p className="meta lede">Repositories you can switch between from the top bar.</p>
+        {settings.repos.length === 0 && <p className="meta">No repositories yet</p>}
+        {settings.repos.map((r) => (
+          <div key={r.id} className="setrow">
+            <Monogram repo={r} />
+            <span className="stack grow" style={{ minWidth: 0 }}>
+              <b className="ellipsis" title={r.name}>
+                {r.name}
+              </b>
+              <span className="meta ellipsis" title={tildePath(r.path)}>
+                {tildePath(r.path)}
+              </span>
+            </span>
+            {r.id === settings.activeRepoId && <span className="chip green">Open</span>}
+            <IconButton
+              icon="x"
+              label={`Remove ${r.name}`}
+              onClick={(e) => setRemoveTarget({ x: e.clientX, y: e.clientY, repo: r })}
+            />
+          </div>
+        ))}
+        <div className="setrow">
+          <button className="btn bordered" onClick={onAddRepo}>
+            <Icon name="plus" size={14} />
+            Add repository
+          </button>
+        </div>
+      </>
+    ),
+    general: (
+      <>
+        <div className="setrow">
+          <span className="stack grow">
+            <b>Global shortcut</b>
+            <span className="meta">
+              {platform.shortcutSupported
+                ? "Shows or hides the window from anywhere."
+                : "Global shortcuts require an X11 session."}
+            </span>
+          </span>
+          <button
+            id="shortcut-recorder"
+            type="button"
+            className={`btn bordered ${recording ? "sky" : ""}`}
+            aria-label="Global shortcut recorder. Focus and press a key combination to set it."
+            disabled={!platform.shortcutSupported}
+            onClick={(e) => e.currentTarget.focus()} // macOS WebKit doesn't focus buttons on click
+            onFocus={() => setRecording(true)}
+            onBlur={() => setRecording(false)}
+            onKeyDown={onShortcutKeyDown}
+          >
+            {recording ? "Press keys… (Esc cancels)" : displayShortcut(settings.shortcut)}
+          </button>
+        </div>
+        {/* Linux only: macOS already has a working tray popover, so a mode
+            switch there would be UI nobody asked for. */}
+        {platform.platform === "linux" && (
+          <div className="setrow">
+            <span className="stack grow">
+              <b>Window mode</b>
+              {/* Under Wayland popover mode only strips the titlebar: blur-dismiss is
+                  X11-gated in Rust, and always-on-top/skip-taskbar aren't in the
+                  protocol and fail silently. Warned rather than hidden — hiding the
+                  choice would strand anyone already in popover mode. */}
+              <span className="meta">
+                Tray popover needs a system tray — GNOME requires the AppIndicator extension.
+                {!platform.shortcutSupported &&
+                  " Hiding on blur and staying on top need an X11 session."}
+              </span>
+            </span>
+            <div className="seg" role="radiogroup" aria-label="Window mode">
+              {WINDOW_MODES.map(({ mode, label }) => (
+                <button
+                  key={mode}
+                  role="radio"
+                  aria-checked={settings.windowMode === mode}
+                  className={settings.windowMode === mode ? "on" : ""}
+                  onClick={() => void patch({ windowMode: mode })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <Toggle
+          title="Launch at login"
+          checked={settings.launchAtLogin}
+          onChange={(on) => void patch({ launchAtLogin: on })}
+        />
+        <Toggle
+          title="Confirm file actions"
+          info="Ask before staging and other file actions. Destructive ones always ask."
+          checked={settings.confirmActions}
+          onChange={(on) => void patch({ confirmActions: on })}
+        />
+      </>
+    ),
+    graph: (
+      <>
+        <div className="setrow">
+          <label className="stack grow" htmlFor="commits-per-page">
+            <b>Commits per page</b>
+            <span className="meta">Between 50 and 1,000.</span>
+          </label>
+          <input
+            id="commits-per-page"
+            className="field"
+            style={{ width: 90 }}
+            type="number"
+            min={50}
+            max={1000}
+            value={cppText}
+            onChange={(e) => setCppText(e.target.value)}
+            onBlur={commitCommitsPerPage}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
+          />
+        </div>
+        <Toggle
+          title="Show remote branches"
+          info="List remote branches in the sidebar by default."
+          checked={settings.showRemoteBranches}
+          onChange={(on) => void patch({ showRemoteBranches: on })}
+        />
+      </>
+    ),
+    open: (
+      <>
+        <p className="meta lede">
+          Commands to open a worktree. <code className="mono">{"{path}"}</code> is replaced with the
+          worktree folder. The selected one is the default.
+        </p>
+        {targets.map((t, i) => (
+          <div key={t.id} className="setrow targetRow">
+            <input
+              type="radio"
+              name="default-open-target"
+              style={{ accentColor: "var(--sky)", flex: "none" }}
+              checked={settings.defaultOpenTarget === t.id}
+              onChange={() => void patch({ defaultOpenTarget: t.id })}
+              title="Use as the default"
+              aria-label={`Use ${t.name} as the default`}
+            />
+            <input
+              className="field targetName"
+              value={t.name}
+              placeholder="Name"
+              aria-label="Target name"
+              onChange={(e) => editTarget(i, { name: e.target.value })}
+              onBlur={commitTargets}
+            />
+            <input
+              className="field mono grow targetCmd"
+              style={{ minWidth: 0 }}
+              value={t.command}
+              placeholder="code {path}"
+              aria-label="Target command"
+              onChange={(e) => editTarget(i, { command: e.target.value })}
+              onBlur={commitTargets}
+            />
+            <IconButton
+              icon="x"
+              label={`Remove ${t.name}`}
+              onClick={() => removeOpenTarget(t.id)}
+            />
+          </div>
+        ))}
+        <div className="setrow">
+          <button className="btn bordered" onClick={addTarget}>
+            <Icon name="plus" size={14} />
+            Add target
+          </button>
+        </div>
+      </>
+    ),
+    updates: <UpdatesBody canSelfUpdate={platform.canSelfUpdate} autoCheck={checkUpdates} />,
+    git: (
+      <>
+        <p className="meta lede">
+          The git command each button runs, for reference. Select any line to copy it.
+        </p>
+        {COMMAND_GROUPS.map((g) => (
+          <div key={g.group} className="gitgroup">
+            <b>{g.group}</b>
+            {g.items.map((c) => (
+              <div key={c.action} className="gitrow">
+                <span className="meta">{c.action}</span>
+                <code className="mono grow select-text">
+                  {c.cmd}
+                </code>
+              </div>
+            ))}
+          </div>
+        ))}
+      </>
+    ),
+  };
+  const current = SECTIONS.find((x) => x.id === section)!;
+
   return (
     <div className="stack grow">
       <div className="bar rule">
         <h1>Settings</h1>
       </div>
-      <div className="scroll">
-        <div className="settings">
-          <h2>Appearance</h2>
-          <div className="themes">
-            {THEME_NAMES.map((t) => {
-              const m = THEME_META[t];
-              return (
-                <button
-                  key={t}
-                  className={`theme ${theme === t ? "chosen" : ""}`}
-                  aria-pressed={theme === t}
-                  title={m.blurb}
-                  onClick={() => void patch({ theme: t })}
-                >
-                  <span className="swatch" style={{ background: m.swatch[0], color: m.swatch[1] }}>
-                    <Icon name="graph" size={20} />
-                    <span>
-                      <i />
-                      <i />
-                    </span>
-                  </span>
-                  {m.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <h2>Repositories</h2>
-          {settings.repos.length === 0 && <p className="meta">No repositories yet</p>}
-          {settings.repos.map((r) => (
-            <div key={r.id} className="setrow">
-              <Monogram repo={r} />
-              <span className="stack grow" style={{ minWidth: 0 }}>
-                <b className="ellipsis">{r.name}</b>
-                <span className="meta ellipsis">{tildePath(r.path)}</span>
-              </span>
-              {r.id === settings.activeRepoId && <span className="chip green">Open</span>}
-              <IconButton
-                icon="x"
-                label={`Remove ${r.name}`}
-                onClick={(e) => setRemoveTarget({ x: e.clientX, y: e.clientY, repo: r })}
-              />
-            </div>
-          ))}
-          <div className="setrow">
-            <button className="btn bordered" onClick={onAddRepo}>
-              <Icon name="plus" size={14} />
-              Add repository
-            </button>
-          </div>
-
-          <h2>General</h2>
-          <div className="setrow">
-            <span className="stack grow">
-              <b>Global shortcut</b>
-              <span className="meta">
-                {platform.shortcutSupported
-                  ? "Shows or hides the window from anywhere."
-                  : "Global shortcuts require an X11 session."}
-              </span>
-            </span>
+      <div className="settings">
+        <nav className="setnav" aria-label="Settings sections">
+          {SECTIONS.map((x) => (
             <button
-              id="shortcut-recorder"
-              type="button"
-              className={`btn bordered ${recording ? "sky" : ""}`}
-              aria-label="Global shortcut recorder. Focus and press a key combination to set it."
-              disabled={!platform.shortcutSupported}
-              onClick={(e) => e.currentTarget.focus()} // macOS WebKit doesn't focus buttons on click
-              onFocus={() => setRecording(true)}
-              onBlur={() => setRecording(false)}
-              onKeyDown={onShortcutKeyDown}
+              key={x.id}
+              className={x.id === section ? "on" : ""}
+              aria-current={x.id === section ? "page" : undefined}
+              title={x.label}
+              onClick={() => showSection(x.id)}
             >
-              {recording ? "Press keys… (Esc cancels)" : displayShortcut(settings.shortcut)}
+              <Icon name={x.icon} size={15} />
+              <span className="ellipsis">{x.label}</span>
             </button>
-          </div>
-          {/* Linux only: macOS already has a working tray popover, so a mode
-              switch there would be UI nobody asked for. */}
-          {platform.platform === "linux" && (
-            <div className="setrow">
-              <span className="stack grow">
-                <b>Window mode</b>
-                {/* Under Wayland popover mode only strips the titlebar: blur-dismiss is
-                    X11-gated in Rust, and always-on-top/skip-taskbar aren't in the
-                    protocol and fail silently. Warned rather than hidden — hiding the
-                    choice would strand anyone already in popover mode. */}
-                <span className="meta">
-                  Tray popover needs a system tray — GNOME requires the AppIndicator extension.
-                  {!platform.shortcutSupported &&
-                    " Hiding on blur and staying on top need an X11 session."}
-                </span>
-              </span>
-              <div className="seg" role="radiogroup" aria-label="Window mode">
-                {WINDOW_MODES.map(({ mode, label }) => (
-                  <button
-                    key={mode}
-                    role="radio"
-                    aria-checked={settings.windowMode === mode}
-                    className={settings.windowMode === mode ? "on" : ""}
-                    onClick={() => void patch({ windowMode: mode })}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          <Toggle
-            title="Launch at login"
-            checked={settings.launchAtLogin}
-            onChange={(on) => void patch({ launchAtLogin: on })}
-          />
-          <Toggle
-            title="Confirm file actions"
-            info="Ask before staging and other file actions. Destructive ones always ask."
-            checked={settings.confirmActions}
-            onChange={(on) => void patch({ confirmActions: on })}
-          />
-
-          <h2>Graph</h2>
-          <div className="setrow">
-            <label className="stack grow" htmlFor="commits-per-page">
-              <b>Commits per page</b>
-              <span className="meta">Between 50 and 1,000.</span>
-            </label>
-            <input
-              id="commits-per-page"
-              className="field"
-              style={{ width: 90 }}
-              type="number"
-              min={50}
-              max={1000}
-              value={cppText}
-              onChange={(e) => setCppText(e.target.value)}
-              onBlur={commitCommitsPerPage}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") e.currentTarget.blur();
-              }}
-            />
-          </div>
-          <Toggle
-            title="Show remote branches"
-            info="List remote branches in the sidebar by default."
-            checked={settings.showRemoteBranches}
-            onChange={(on) => void patch({ showRemoteBranches: on })}
-          />
-
-          <h2>Open worktrees in</h2>
-          <p className="meta" style={{ marginBottom: 8 }}>
-            Commands to open a worktree. <code className="mono">{"{path}"}</code> is replaced with
-            the worktree folder. The selected one is the default.
-          </p>
-          {targets.map((t, i) => (
-            <div key={t.id} className="setrow" style={{ gap: 8 }}>
-              <input
-                type="radio"
-                name="default-open-target"
-                style={{ accentColor: "var(--sky)", flex: "none" }}
-                checked={settings.defaultOpenTarget === t.id}
-                onChange={() => void patch({ defaultOpenTarget: t.id })}
-                title="Use as the default"
-                aria-label={`Use ${t.name} as the default`}
-              />
-              <input
-                className="field"
-                style={{ width: 96, flex: "none" }}
-                value={t.name}
-                placeholder="Name"
-                aria-label="Target name"
-                onChange={(e) => editTarget(i, { name: e.target.value })}
-                onBlur={commitTargets}
-              />
-              <input
-                className="field mono"
-                value={t.command}
-                placeholder="code {path}"
-                aria-label="Target command"
-                onChange={(e) => editTarget(i, { command: e.target.value })}
-                onBlur={commitTargets}
-              />
-              <IconButton
-                icon="x"
-                label={`Remove ${t.name}`}
-                onClick={() => removeOpenTarget(t.id)}
-              />
-            </div>
           ))}
-          <div className="setrow">
-            <button className="btn bordered" onClick={addTarget}>
-              <Icon name="plus" size={14} />
-              Add target
-            </button>
-          </div>
-
-          <h2>Updates</h2>
-          <UpdatesBody canSelfUpdate={platform.canSelfUpdate} autoCheck={checkUpdates} />
-
-          <h2>Git commands</h2>
-          <p className="meta" style={{ marginBottom: 8 }}>
-            The git command each button runs, for reference. Select any line to copy it.
-          </p>
-          {COMMAND_GROUPS.map((g) => (
-            <details key={g.group} className="setrow" style={{ display: "block" }}>
-              <summary style={{ cursor: "default" }}>
-                <b>{g.group}</b> <span className="meta">{g.items.length}</span>
-              </summary>
-              {g.items.map((c) => (
-                <div
-                  key={c.action}
-                  className="row"
-                  style={{ gap: 10, paddingTop: 8, alignItems: "baseline" }}
-                >
-                  <span className="meta" style={{ width: 110, flex: "none" }}>
-                    {c.action}
-                  </span>
-                  <code className="mono grow select-text" style={{ overflowWrap: "anywhere" }}>
-                    {c.cmd}
-                  </code>
-                </div>
-              ))}
-            </details>
-          ))}
-        </div>
+        </nav>
+        {/* Keyed so each section opens at the top. */}
+        <section key={section} className="setpane scroll grow">
+          <h2>{current.label}</h2>
+          {sections[section]}
+        </section>
       </div>
-
       {removeTarget && (
         <PromptPopover
           x={removeTarget.x}
