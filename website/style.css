@@ -1,0 +1,193 @@
+/* Branch Visualizer site. Colors are the app's Ink theme (src/index.css). */
+:root {
+  --bg: #0b0d12; --win: #13161d; --panel: #171b24; --raised: #1f2430; --active: #232a3a; --line: #272d3b; --ctl: #343c50;
+  --ink: #eef0f5; --muted: #a3acbf; --sub: #929eb7;
+  --sky: #7aa2ff; --mint: #5ee0b5; --apricot: #ffb86b; --rose: #ff7a90;
+  --display: "Chillax", ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+}
+code, pre { --mono: ui-monospace, Menlo, Consolas, "Liberation Mono", monospace }
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+html { scroll-behavior: smooth }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.55 var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility }
+a { color: inherit }
+:is(a, button, summary):focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; border-radius: 6px }
+.wrap { width: min(88%, 1120px); margin-inline: auto }
+.skip { position: absolute; left: 16px; top: -60px; z-index: 3; padding: 8px 14px; border-radius: 8px; background: var(--ink); color: var(--bg) }
+.skip:focus { top: 12px }
+
+/* Lane colors, shared by the hero art, the preview rail and the footer. */
+.sky { --c: var(--sky) } .mint { --c: var(--mint) } .apricot { --c: var(--apricot) } .rose { --c: var(--rose) }
+svg path[class] { fill: none; stroke: var(--c); stroke-linecap: round }
+svg circle[class] { fill: var(--c); stroke: var(--c) }
+svg circle.hollow { fill: var(--hole, var(--bg)) }
+
+.top { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; height: 72px }
+.brand { display: flex; align-items: center; gap: 10px; font: 600 19px var(--display); letter-spacing: -.01em; text-decoration: none }
+.top nav { display: flex; gap: 2px }
+.top nav a { display: flex; align-items: center; gap: 7px; padding: 8px 12px; border-radius: 8px; color: var(--muted); font-size: 15px; text-decoration: none; transition: color .15s, background-color .15s }
+.top nav a:hover { color: var(--ink); background: var(--panel) }
+.top nav svg { width: 16px; height: 16px }
+.ext { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; opacity: .7 }
+
+.hero { position: relative; isolation: isolate; overflow: hidden; margin-top: -72px; padding: 72px 0 4px }
+.art { position: absolute; top: 0; z-index: -1; width: clamp(190px, 29vw, 420px); stroke-width: 3.5 }
+.art.left { left: 0 } .art.right { right: 0 }
+.copy { text-align: center; padding-top: clamp(36px, 7vh, 80px); width: 100% }
+h1 { margin: 0; font: 600 clamp(44px, 6.5vw, 104px)/1 var(--display); letter-spacing: -.035em; text-wrap: balance }
+.lede { max-width: min(65vw, 29em); margin: 24px auto 0; color: #b8c1d3; font-size: clamp(17px, 1.35vw, 20px); text-wrap: balance }
+.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 32px }
+.pill { display: inline-flex; align-items: center; gap: 9px; height: 48px; padding: 0 22px; background: var(--raised); border-radius: 999px; font-weight: 600; font-size: 16px; text-decoration: none; transition: background-color .15s, transform .1s }
+.pill:hover { background: var(--ctl) }
+.pill:active { transform: translateY(1px) }
+.pill.primary { background: var(--mint); color: #05140f }
+.pill.primary:hover { background: #86ebc9 }
+.pill.primary svg { width: 15px; height: 19px; margin-top: -2px }
+.stage { width: min(94%, 1120px); margin-top: clamp(40px, 6vh, 60px); scroll-margin-top: 24px }
+.still { display: block; max-width: 100%; height: auto; margin: auto }
+
+/* The preview window: proportions, type and icons follow src/workspace.css. */
+[data-ui="window"] { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 42px 40px auto; overflow: hidden; border: 1px solid var(--ctl); border-radius: 14px; background: var(--win); font: 13px/1.45 var(--sans); font-variant-numeric: tabular-nums; --hole: var(--win) }
+[data-ui] :is(h3, h4, p, ul, ol) { margin: 0; padding: 0; list-style: none }
+[data-ui] code { font: 11.5px var(--mono); color: var(--sub) }
+[data-ui="topbar"] { display: flex; align-items: center; gap: 9px; padding: 0 14px; border-bottom: 1px solid var(--line); background: var(--panel) }
+.lights { display: flex; gap: 8px; margin-right: 8px } .lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57 } .lights i + i { background: #febc2e } .lights i + i + i { background: #28c840 }
+.mono-tag { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: var(--sky); color: #0b0d12; font-size: 10px; font-weight: 700 }
+.cur { display: flex; align-items: center; gap: 6px; margin-left: 8px; color: var(--muted) }
+.cur svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7 }
+.sync { font-weight: 600; color: var(--mint) }
+.sample { margin-left: auto; color: var(--muted); font-size: 12px }
+[data-ui="nav"] { display: flex; gap: 18px; padding: 0 14px; border-bottom: 1px solid var(--line) }
+[role="tab"] { position: relative; display: flex; align-items: center; gap: 6px; padding: 0 2px; border: 0; background: none; color: var(--sub); font: 500 13px var(--sans); cursor: pointer; transition: color .15s }
+[role="tab"]:hover, [aria-selected="true"] { color: var(--ink) }
+[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--ink) }
+:is([role="tab"], [role="tabpanel"]):focus-visible { outline: 2px solid var(--sky); outline-offset: -2px }
+.count { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 5px; background: var(--raised); color: var(--muted); font-size: 11px; font-weight: 520 }
+[role="tabpanel"] { min-height: 0; animation: fade .22s ease-out }
+[data-ui="history"] { display: grid; grid-template-columns: minmax(0, 1fr) 300px }
+.log { overflow: auto; padding: 4px 6px !important; scrollbar-color: var(--ctl) transparent }
+.commit { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px 0 2px; border: 0; border-radius: 5px; background: none; color: var(--ink); font: 430 13px var(--sans); text-align: left; cursor: pointer }
+.commit:hover { background: var(--panel) }
+.commit[aria-pressed="true"] { background: var(--active) }
+.commit:focus-visible { outline-offset: -2px }
+.rail { flex: none; stroke-width: 1.8; height: 100%; width: auto }
+.subject, .path { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.chip { display: inline-flex; align-items: center; flex: none; height: 18px; padding: 0 6px; border-radius: 5px; background: color-mix(in srgb, var(--sky) 13%, transparent); color: var(--sky); font-size: 11px; font-weight: 520 }
+[data-ui] .chip.current { border: 1px solid currentColor; font-weight: 620 }
+.chip.remote { background: var(--raised); color: var(--muted) }
+.chip.tag { background: color-mix(in srgb, var(--apricot) 13%, transparent); color: var(--apricot) }
+.age { width: 26px; flex: none; text-align: right; color: var(--sub); font-size: 11.5px }
+[data-ui] .detail, [data-ui] .split > .side { overflow: auto; padding: 14px 16px; background: var(--panel); border-left: 1px solid var(--line) }
+.detail h3 { margin: 6px 0 8px; font-size: 16px; font-weight: 590; line-height: 1.35; letter-spacing: -.2px }
+.detail p { margin-bottom: 8px; color: var(--muted); font-size: 12.5px }
+.detail .by { color: var(--sub); font-size: 12px }
+[data-ui] h4 { display: flex; align-items: center; gap: 6px; margin: 16px 0 6px; color: var(--sub); font-size: 12px; font-weight: 520 }
+.file { display: flex; align-items: center; gap: 9px; height: 26px; font-size: 12.5px }
+.file b { width: 12px; flex: none; font-weight: 600; color: var(--apricot) }
+.file .sA { color: var(--mint) } .file .sR { color: var(--rose) } .file .s\? { color: var(--sub) }
+.path small { margin-left: 6px; color: var(--sub); font-size: 11px }
+.stat { display: flex; gap: 6px; font-size: 12px }
+.add { color: var(--mint) } .del { color: var(--rose) }
+.split { display: grid; grid-template-columns: 300px minmax(0, 1fr) }
+[data-ui] .split > .side { border: 0; border-right: 1px solid var(--line) }
+.side h4:first-child { margin-top: 2px }
+.diff { overflow: auto; min-width: 0; padding-bottom: 16px }
+[data-ui] button.file { cursor: pointer; color: var(--ink); width: 100%; height: 34px; padding: 0 6px; text-align: left; border: none; border-radius: 5px; background: none }
+[data-ui] button.file:hover { background: var(--raised) }
+[data-ui] button.file[aria-pressed="true"] { background: var(--active) }
+.diff > h4, .diff > .files { padding: 0 16px } .diff > h4 { margin-top: 14px }
+[data-ui] .dpath { padding: 11px 16px; border-bottom: 1px solid var(--line); font-size: 13px }
+.diff pre { margin: 0; padding: 8px 0; font: 12px/1.75 var(--mono); color: var(--muted) }
+.diff pre span { display: block; padding: 0 16px; white-space: pre-wrap; overflow-wrap: anywhere }
+.diff pre .add { background: color-mix(in srgb, var(--mint) 10%, transparent); color: #c8f6e6 }
+.diff pre .del { background: color-mix(in srgb, var(--rose) 11%, transparent); color: #ffd3da }
+.diff pre .hunk { color: var(--sky) }
+.pair { display: flex; align-items: center; gap: 8px; color: var(--sub) }
+.ahead { margin: 12px 0 10px !important; color: var(--muted) } .ahead b { color: var(--ink) }
+.mini li { display: flex; gap: 10px; align-items: baseline; padding: 4px 0; font-size: 12.5px }
+[data-ui="worktrees"] { overflow: auto }
+.trees { padding: 6px 16px !important }
+[data-ui] .trees li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 12px 2px; border-bottom: 1px solid var(--line) }
+.tname { font-weight: 590; overflow: hidden; text-overflow: ellipsis }
+.trees code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.state { color: var(--sub); font-size: 12px; text-align: right }
+.state.dirty { color: var(--apricot) }
+.state.dirty::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: currentColor }
+
+.install { padding: clamp(80px, 9vw, 128px) 0 72px }
+h2 { margin: 0; font: 600 clamp(36px, 4vw, 56px)/1.05 var(--display); letter-spacing: -.03em }
+.note { max-width: 40em; margin: 14px 0 44px; color: var(--muted); text-wrap: pretty }
+.ways { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 40px clamp(40px, 6vw, 96px) }
+.way { display: flex; flex-direction: column; align-items: flex-start }
+.way h3 { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; font: 600 26px var(--display); letter-spacing: -.02em }
+.way p { margin: 0 0 12px; max-width: 34em; color: var(--muted); text-wrap: pretty }
+.way .pill { margin: 6px 0 18px }
+details { width: 100% }
+summary { cursor: pointer; color: var(--muted); font-size: 15px; width: fit-content }
+summary:hover, details[open] summary { color: var(--ink) }
+details[open] summary { margin-bottom: 16px }
+.fine { color: var(--sub) !important; font-size: 15px }
+.cmd { display: flex; align-items: center; gap: 10px; margin: 0 0 20px; padding: 7px 7px 7px 16px; border-radius: 10px; background: var(--win) }
+.cmd code { flex: 1; min-width: 0; font: 13.5px/1.5 var(--mono); overflow-wrap: anywhere; user-select: all }
+.cmd button { flex: none; height: 34px; padding: 0 14px; border: 0; border-radius: 7px; background: var(--raised); color: var(--ink); font: 600 13px var(--sans); cursor: pointer; transition: background-color .15s }
+.cmd button:hover { background: var(--ctl) }
+kbd { padding: 2px 7px; background: var(--raised); border-radius: 5px; color: var(--ink); font: 500 .9em var(--sans); white-space: nowrap }
+.status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+
+.foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px 32px; padding: 32px 0 56px }
+.trail { width: 240px; height: 40px; stroke-width: 2.5 }
+.foot nav { display: flex; flex-wrap: wrap; gap: 8px 28px }
+.foot a { color: var(--sub); font-size: 15px; text-decoration: none; transition: color .15s }
+.foot a:hover { color: var(--ink) }
+
+/* Entrance: lanes draw in, nodes pop, copy and window rise. Everything ends visible. */
+.art path { stroke-dasharray: 1; animation: draw 1.4s cubic-bezier(.3, .6, .2, 1) both }
+.art path:nth-of-type(2) { animation-delay: .15s } .art path:nth-of-type(3) { animation-delay: .3s } .art path:nth-of-type(n+4) { animation-delay: .45s }
+.art circle, .rail circle { transform-box: fill-box; transform-origin: center; animation: pop .4s cubic-bezier(.3, 1.4, .5, 1) both }
+.art circle { animation-delay: .7s } .art circle:nth-of-type(3n+2) { animation-delay: .85s } .art circle:nth-of-type(3n) { animation-delay: 1s }
+.rail circle { animation-delay: calc(.55s + var(--i) * 35ms) }
+h1, .lede, .actions, .stage { animation: rise .7s cubic-bezier(.2, .7, .2, 1) both }
+.lede { animation-delay: .08s } .actions { animation-delay: .16s } .stage { animation-delay: .26s }
+@keyframes draw { from { stroke-dashoffset: 1 } to { stroke-dashoffset: 0 } }
+@keyframes pop { from { opacity: 0; transform: scale(.95) } }
+@keyframes rise { from { opacity: 0; transform: translateY(14px) } }
+@keyframes fade { from { opacity: 0 } }
+@media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important } html { scroll-behavior: auto } }
+
+@media (max-width: 1024px) { [data-ui="history"] { grid-template-columns: minmax(0, 1fr) 260px } .split { grid-template-columns: 260px minmax(0, 1fr) } }
+@media (max-width: 860px) {
+  [data-ui="history"], .split { grid-template-columns: minmax(0, 1fr) }
+  .log { max-height: 296px }
+  [data-ui] .detail { border: 0; border-top: 1px solid var(--line) }
+  [data-ui] .split > .side { border: 0; border-bottom: 1px solid var(--line) }
+  .ways { grid-template-columns: 1fr }
+}
+@media (max-width: 719px) {
+  .wrap { width: calc(100% - 32px) }
+  .art { top: 66px; width: min(21vw, 78px); stroke-width: 8 }
+  .art circle { r: 14px }
+  h1 { max-width: min(11ch, 74vw); font-size: clamp(42px, 12.5vw, 60px); margin-inline: auto }
+  .lede { max-width: 29em }
+  .commit { height: 40px; gap: 6px }
+  .subject { white-space: normal; line-height: 1.27; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+  .log { max-height: 288px }
+  .top nav a:not(:last-child) { display: none }
+  .commit .chip:not(.current), .commit .hash { display: none }
+  [data-ui="nav"] { gap: 13px }
+  .cur, .sync { display: none }
+}
+@media (max-width: 430px) {
+  [role="tab"] .count, .mono-tag { display: none }
+  .pill { padding: 0 16px; font-size: 15px }
+  .actions { gap: 8px }
+}
+@media (max-width: 360px) {
+  .brand { font-size: 17px; gap: 6px }
+  .top nav a { padding-inline: 4px }
+  .sample, .commit .chip.current { display: none }
+  .pill { padding: 0 9px; font-size: 14px }
+  [data-ui="nav"] { justify-content: space-between; gap: 2px; padding-inline: 8px }
+  [role="tab"] { padding: 0 }
+}

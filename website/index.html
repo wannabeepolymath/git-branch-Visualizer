@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Branch Visualizer — Git in your menu bar</title>
+  <meta name="description" content="A macOS menu bar app for your Git branches, commit graph, worktrees and diffs, one click or ⌥⇧G away. Free and open source, with a Linux beta.">
+  <meta name="theme-color" content="#0b0d12">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Branch Visualizer — Git in your menu bar">
+  <meta property="og:description" content="Branches, commit graph, worktrees and diffs in a menu bar popover. Free and open source.">
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=chillax@600&amp;display=swap" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="style.css">
+  <noscript><style>.win, [data-copy] { display: none !important }</style></noscript>
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top wrap">
+    <a class="brand" href="#main"><img src="mark.svg" alt="" width="26" height="26">Branch Visualizer</a>
+    <nav aria-label="Site">
+      <a href="#preview">Preview</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/wannabeepolymath/git-branch-Visualizer" rel="noopener">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg>GitHub<svg class="ext" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5h5.5V8M9.5 2.5 3 9"/></svg>
+      </a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="title">
+      <!-- The signature graph: colored lanes from the app, spilling past the window into both gutters. -->
+      <svg class="art left" viewBox="0 0 420 890" aria-hidden="true">
+        <path pathLength="1" class="sky" d="M44-20V786c0 56-40 65-90 65"/>
+        <path pathLength="1" class="apricot" d="M44 96c0 54 144 44 144 100v54c0 60-144 50-144 110"/>
+        <path pathLength="1" class="mint" d="M-30 180c100 0 146 50 146 120v240c0 70 184 50 184 120"/>
+        <path pathLength="1" class="rose" d="M44 640c0 70 192 50 192 130"/>
+        <circle class="sky" cx="44" cy="96" r="8"/><circle class="apricot" cx="188" cy="222" r="8"/>
+        <circle class="mint" cx="116" cy="330" r="8"/><circle class="sky hollow" cx="44" cy="360" r="8"/>
+        <circle class="mint" cx="116" cy="480" r="8"/><circle class="sky" cx="44" cy="640" r="8"/>
+        <circle class="sky hollow" cx="44" cy="782" r="8"/><circle class="rose" cx="236" cy="770" r="8"/>
+        <circle class="mint" cx="300" cy="660" r="8"/>
+      </svg>
+      <svg class="art right" viewBox="0 0 420 890" aria-hidden="true">
+        <path pathLength="1" class="rose" d="M384-20V760c0 48 28 66 72 66"/>
+        <path pathLength="1" class="apricot" d="M384 120c0 60-84 50-84 110v370c0 80-180 60-180 140"/>
+        <path pathLength="1" class="sky" d="M450 250c-120 0-220 40-220 120v210"/>
+        <circle class="rose" cx="384" cy="120" r="8"/><circle class="apricot" cx="300" cy="330" r="8"/>
+        <circle class="sky" cx="230" cy="410" r="8"/><circle class="rose" cx="384" cy="420" r="8"/>
+        <circle class="apricot" cx="300" cy="540" r="8"/><circle class="rose" cx="384" cy="760" r="8"/>
+        <circle class="sky hollow" cx="230" cy="580" r="8"/><circle class="apricot" cx="120" cy="740" r="8"/>
+      </svg>
+
+      <div class="copy wrap">
+        <h1 id="title">Git in your menu bar</h1>
+        <p class="lede">Press <kbd aria-label="Option Shift G">⌥⇧G</kbd> to explore your commit graph, compare branches and inspect changes across worktrees.</p>
+        <div class="actions">
+          <a class="pill primary" href="https://github.com/wannabeepolymath/git-branch-Visualizer/releases/latest/download/Branch.Visualizer_universal.app.tar.gz"><svg viewBox="0 0 384 512" aria-hidden="true"><path fill="currentColor" d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"/></svg>Download for macOS</a>
+          <a class="pill" href="#linux">Linux beta</a>
+        </div>
+      </div>
+
+      <div class="stage wrap" id="preview">
+        <noscript>
+          <img class="still" src="https://raw.githubusercontent.com/wannabeepolymath/git-branch-Visualizer/main/docs/branch-visualizer-worktrees.jpg" width="950" height="494" alt="Branch Visualizer showing worktrees beside the commit graph and a selected commit’s changed files">
+        </noscript>
+        <div class="win" data-ui="window" role="group" aria-label="Interactive preview of Branch Visualizer">
+          <div class="chrome" data-ui="topbar">
+            <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="mono-tag" aria-hidden="true">BV</span><b>branch-visualizer</b>
+            <span class="cur"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8v8m12-7c0 7-12 2-12 7M3 5a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0M15 6a3 3 0 1 0 6 0a3 3 0 1 0-6 0"/></svg>feat/reviews</span>
+            <span class="sync" aria-label="2 commits to push">↑2</span>
+            <span class="sample">Interactive preview</span>
+          </div>
+          <div class="tabs" role="tablist" aria-label="Views" data-ui="nav">
+            <button role="tab" id="t-history" aria-controls="p-history" aria-selected="true">History</button>
+            <button role="tab" id="t-changes" aria-controls="p-changes" aria-selected="false" tabindex="-1">Changes <span class="count">5</span></button>
+            <button role="tab" id="t-compare" aria-controls="p-compare" aria-selected="false" tabindex="-1">Compare</button>
+            <button role="tab" id="t-worktrees" aria-controls="p-worktrees" aria-selected="false" tabindex="-1">Worktrees <span class="count">3</span></button>
+          </div>
+          <div class="panel history" role="tabpanel" id="p-history" aria-labelledby="t-history" data-ui="history">
+            <ol class="log" data-ui="commit-graph" aria-label="Commits"></ol>
+            <aside class="detail" data-ui="inspector" aria-live="polite" aria-label="Selected commit"></aside>
+          </div>
+          <div class="panel" role="tabpanel" id="p-changes" aria-labelledby="t-changes" data-ui="changes" tabindex="0" hidden></div>
+          <div class="panel" role="tabpanel" id="p-compare" aria-labelledby="t-compare" data-ui="compare" tabindex="0" hidden></div>
+          <div class="panel" role="tabpanel" id="p-worktrees" aria-labelledby="t-worktrees" data-ui="worktrees" tabindex="0" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="install wrap" id="install" aria-labelledby="install-title">
+      <h2 id="install-title">Install</h2>
+      <p class="note">Branch Visualizer is free and open source. It requires <a href="https://git-scm.com">Git</a> on your PATH.</p>
+      <div class="ways">
+        <div class="way">
+          <h3>macOS</h3>
+          <p>Open the archive and drag Branch Visualizer into Applications. Launch the app, then click its menu bar icon or press <kbd aria-label="Option Shift G">⌥⇧G</kbd>.</p>
+          <a class="pill primary" href="https://github.com/wannabeepolymath/git-branch-Visualizer/releases/latest/download/Branch.Visualizer_universal.app.tar.gz">Download for macOS</a>
+          <details>
+            <summary>Install with Homebrew</summary>
+            <p>Homebrew builds the app on your Mac and may install an older version.</p>
+            <div class="cmd"><code>brew install wannabeepolymath/tap/branch-visualizer</code><button type="button" data-copy>Copy</button></div>
+            <p>Launch the Homebrew copy from Terminal.</p>
+            <div class="cmd"><code>open "$(brew --prefix branch-visualizer)/Branch Visualizer.app"</code><button type="button" data-copy>Copy</button></div>
+          </details>
+        </div>
+        <div class="way" id="linux">
+          <h3>Linux beta</h3>
+          <p>On x86_64, install the .deb or .rpm for your distribution, or make the AppImage executable and run it directly.</p>
+          <a class="pill" href="https://github.com/wannabeepolymath/git-branch-Visualizer/releases/latest">Linux downloads<svg class="ext" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5h5.5V8M9.5 2.5 3 9"/></svg></a>
+          <p class="fine">The Linux beta opens in a desktop window.</p>
+        </div>
+      </div>
+      <p class="status" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <footer class="foot wrap">
+    <svg class="trail" viewBox="0 0 240 40" aria-hidden="true">
+      <path class="sky" d="M0 28h240"/><path class="mint" d="M60 28c20 0 20-16 40-16h60c20 0 20 16 40 16"/>
+      <circle class="sky" cx="60" cy="28" r="4.5"/><circle class="mint" cx="130" cy="12" r="4.5"/><circle class="sky hollow" cx="200" cy="28" r="4.5"/>
+    </svg>
+    <nav aria-label="Project">
+      <a href="https://github.com/wannabeepolymath/git-branch-Visualizer">Source</a>
+      <a href="https://github.com/wannabeepolymath/git-branch-Visualizer/releases">Releases</a>
+      <a href="https://github.com/wannabeepolymath/git-branch-Visualizer/blob/main/LICENSE">MIT License</a>
+    </nav>
+  </footer>
+</body>
+</html>

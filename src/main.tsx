@@ -39,8 +39,10 @@ const start = () =>
 
 // In a plain browser during development, fake the backend so the UI can be
 // previewed and screenshotted (see dev/mockBackend.ts). Dropped from builds.
+// The bare URL opens the website instead; any query (?app, ?theme=…) opens the app.
 if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
-  void import("./dev/mockBackend").then(start);
+  if (location.search) void import("./dev/mockBackend").then(start);
+  else location.replace("/website/");
 } else {
   start();
 }

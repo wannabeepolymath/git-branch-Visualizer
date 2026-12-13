@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "site": "vite website",
     "typecheck": "tsc --noEmit",
     "check": "tsc --noEmit && bun src/lib/graph.check.ts && bun src/lib/parseDiff.check.ts",
     "tauri": "tauri",
