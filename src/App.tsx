@@ -509,7 +509,7 @@ export default function App() {
         onCompareUpstream={compareUpstream}
         tools={view === "main" && activeRepo && tab === "history" ? historyTools : undefined}
       />
-      {activeRepo && (
+      {activeRepo && view === "main" && (
         <nav aria-label="Workspace" className="nav">
           {TABS.map(([id, label, icon]) => (
             <button
@@ -669,7 +669,7 @@ export default function App() {
           )}
         </>
       )}
-      {activeRepo && (
+      {activeRepo && view === "main" && (
         <Footer
           path={focusedWorktree || null}
           branchLabel={branchLabel}
@@ -680,7 +680,7 @@ export default function App() {
           }}
           sync={sync}
           onSync={compareUpstream}
-          onSettings={() => setView((v) => (v === "settings" ? "main" : "settings"))}
+          onSettings={() => setView("settings")}
         />
       )}
       {branchMenu.menu}

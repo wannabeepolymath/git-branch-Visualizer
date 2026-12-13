@@ -369,11 +369,40 @@ export function Header({
   };
   const outgoing = sync.branch?.upstream ? sync.branch.ahead : 0;
 
+  // First and always shown, as before the restyle: the popover can end up off-screen.
+  const recenter = (
+    <IconButton icon="recenter" label="Reset size & position" onClick={onResetWindow} />
+  );
+
+  // Settings is app-wide, not per project: only the way back, the reset, and Quit.
+  if (inSettings)
+    return (
+      <header data-tauri-drag-region="" className="top">
+        {recenter}
+        <IconButton icon="back" label="Back" onClick={onToggleSettings} />
+        <div data-tauri-drag-region="" className="grow self-stretch" />
+        <IconButton
+          icon="power"
+          label="Quit Branch Visualizer"
+          onClick={(e) => setQuitConfirm({ x: e.clientX, y: e.clientY })}
+        />
+      {quitConfirm && (
+        <PromptPopover
+          x={quitConfirm.x}
+          y={quitConfirm.y}
+          title="Quit Branch Visualizer?"
+          confirmLabel="Quit"
+          danger
+          onClose={() => setQuitConfirm(null)}
+          onConfirm={() => quitApp()}
+        />
+      )}
+      </header>
+    );
+
   return (
     <header data-tauri-drag-region="" className="top">
-      {/* First and always shown, as before the restyle: the popover can end up off-screen. */}
-      <IconButton icon="recenter" label="Reset size & position" onClick={onResetWindow} />
-      {inSettings && <IconButton icon="back" label="Back" onClick={onToggleSettings} />}
+      {recenter}
       {rail.length > 0 && (
         <nav
           aria-label="Projects"
@@ -555,17 +584,10 @@ export function Header({
           <div className="divider wide" />
         </>
       )}
-      {inSettings && (
-        <IconButton
-          icon="power"
-          label="Quit Branch Visualizer"
-          onClick={(e) => setQuitConfirm({ x: e.clientX, y: e.clientY })}
-        />
-      )}
       <IconButton
         icon="settings"
         label="Settings"
-        className={`wide ${inSettings ? "on" : ""}`}
+        className="wide"
         onClick={onToggleSettings}
       />
       <IconButton
@@ -607,7 +629,7 @@ export function Header({
                 ]
               : []),
             {
-              label: inSettings ? "Close settings" : "Settings",
+              label: "Settings",
               divider: !!activeRepo,
               onClick: onToggleSettings,
             },
@@ -650,17 +672,6 @@ export function Header({
             onToast(`Removed ${removeTarget.repo.name}`);
             onSettingsChange(next);
           }}
-        />
-      )}
-      {quitConfirm && (
-        <PromptPopover
-          x={quitConfirm.x}
-          y={quitConfirm.y}
-          title="Quit Branch Visualizer?"
-          confirmLabel="Quit"
-          danger
-          onClose={() => setQuitConfirm(null)}
-          onConfirm={() => quitApp()}
         />
       )}
     </header>
