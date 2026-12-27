@@ -365,23 +365,30 @@ pub fn parse_log_line(line: &str) -> Option<CommitInfo> {
     })
 }
 
-/// Parse `git status --porcelain=v1 -z` output into staged/unstaged file lists.
-/// Each entry is `XY<space>PATH`; X is the index status, Y the worktree status.
-/// Rename/copy entries carry the original path in a following NUL field (consumed).
-pub fn parse_status_porcelain(out: &str) -> WorkingStatus {
-    let mut staged = Vec::new();
-    let mut unstaged = Vec::new();
-    let mut entries = out.split('\u{0}');
-    while let Some(entry) = entries.next() {
+/// One entry per destination path. The second field of a rename/copy
+/// is the original path, not another changed file.
+fn status_entries(out: &str) -> impl Iterator<Item = (char, char, &str)> {
+    let mut entries = out.split('\0');
+    std::iter::from_fn(move || loop {
+        let entry = entries.next()?;
         if entry.len() < 4 {
-            continue; // trailing empty field after final NUL, or malformed line
+            continue;
         }
         let b = entry.as_bytes();
         let (x, y) = (b[0] as char, b[1] as char);
-        let path = entry[3..].to_string(); // skip "XY "
         if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
-            entries.next(); // original path of a rename/copy — not a separate entry
+            entries.next();
         }
+        return Some((x, y, &entry[3..]));
+    })
+}
+
+/// Parse `git status --porcelain=v1 -z` into staged and unstaged file lists.
+pub fn parse_status_porcelain(out: &str) -> WorkingStatus {
+    let mut staged = Vec::new();
+    let mut unstaged = Vec::new();
+    for (x, y, path) in status_entries(out) {
+        let path = path.to_string();
         // Merge conflicts (UU, AA, DD, U?): one "U" entry under unstaged — staging
         // it is `git add`, i.e. "mark resolved".
         if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
@@ -827,6 +834,24 @@ pub fn get_commit(repo: &str, hash: &str) -> Result<CommitDetail, String> {
         .collect();
 
     Ok(CommitDetail { commit, author_name, author_email, body, files })
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct RepoStat {
+    dirty: usize,
+    ahead: u32,
+    behind: u32,
+}
+
+/// The project rail only needs the main checkout's counts. Ask status for
+/// its branch header instead of walking every branch and sending all files.
+pub fn repo_stat(repo: &str) -> Result<RepoStat, String> {
+    let out = git(repo, &["status", "--porcelain=v1", "-z", "--branch", "--ahead-behind", "--untracked-files=all"])?;
+    let (header, files) = out.split_once('\0').ok_or("missing status branch header")?;
+    // Under LC_ALL=C the optional suffix is the same as %(upstream:track).
+    let (ahead, behind) = header.rsplit_once(" [").map_or((0, 0), |(_, track)| parse_upstream_track(track));
+    let dirty = status_entries(files).map(|(_, _, path)| path).collect::<HashSet<_>>().len();
+    Ok(RepoStat { dirty, ahead, behind })
 }
 
 pub fn get_status(repo: &str) -> Result<WorkingStatus, String> {
@@ -1685,6 +1710,38 @@ mod tests {
         std::fs::write(std::path::Path::new(repo).join(file), body).unwrap();
         git(repo, &["add", "."]).unwrap();
         git(repo, &["commit", "-q", "-m", msg]).unwrap();
+    }
+
+    #[test]
+    fn rail_counts_match_status_and_upstream() {
+        let repo = scratch_repo("rail");
+        let counts = |dirty, ahead, behind| {
+            assert_eq!(repo_stat(&repo).unwrap(), RepoStat { dirty, ahead, behind });
+        };
+        counts(0, 0, 0); // unborn
+        commit(&repo, "a", "1", "base");
+        git(&repo, &["checkout", "-qb", "up"]).unwrap();
+        commit(&repo, "b", "1", "up only");
+        git(&repo, &["checkout", "-q", "main"]).unwrap();
+        git(&repo, &["branch", "--set-upstream-to=up"]).unwrap();
+        git(&repo, &["config", "status.aheadBehind", "false"]).unwrap();
+        counts(0, 0, 1);
+        commit(&repo, "c", "1", "local only");
+        counts(0, 1, 1);
+        let root = std::path::Path::new(&repo);
+        git(&repo, &["mv", "a", "renamed"]).unwrap();
+        std::fs::write(root.join("c"), "2").unwrap();
+        git(&repo, &["add", "c"]).unwrap();
+        std::fs::write(root.join("c"), "3").unwrap();
+        std::fs::create_dir(root.join("dir")).unwrap();
+        for f in ["dir/one", "dir/two\nlines"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        counts(4, 1, 1); // rename, MM and two untracked files
+        git(&repo, &["branch", "-D", "up"]).unwrap();
+        counts(4, 0, 0);
+        git(&repo, &["checkout", "--detach", "-q"]).unwrap();
+        counts(4, 0, 0);
     }
 
     #[test]

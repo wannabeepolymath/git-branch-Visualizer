@@ -10,8 +10,7 @@ import {
 import {
   checkout,
   fetchRepo,
-  getBranches,
-  getStatus,
+  getRepoStat,
   pullRepo,
   pushBranch,
   quitApp,
@@ -20,9 +19,9 @@ import {
   updateSettings,
   type BranchInfo,
   type RepoInfo,
+  type RepoStat,
   type Settings,
 } from "../lib/ipc";
-import { changeCount } from "./ChangesView";
 import { relTime } from "../lib/relTime";
 import { ContextMenu, PromptPopover, useDismiss, type MenuItem } from "./ContextMenu";
 import { Icon, type IconName } from "./Icon";
@@ -85,12 +84,6 @@ export function IconButton({
       <Icon name={icon} size={size} />
     </button>
   );
-}
-
-interface RepoStat {
-  dirty: number; // changed paths in the main worktree
-  behind: number; // current branch vs its upstream
-  ahead: number;
 }
 
 function statLabel(st: RepoStat | undefined): string {
@@ -263,20 +256,12 @@ export function Header({
   const offRail = settings.repos.filter((r) => !rail.includes(r));
   const railKey = rail.map((r) => r.id).join("\n");
   const [stats, setStats] = useState<Record<string, RepoStat>>({});
-  // ponytail: re-reads every rail repo (2 git calls each) on each refresh; fine for a
-  // handful of repos. If rails get long, re-read only the active repo on refresh.
   useEffect(() => {
     let dead = false;
     for (const id of railKey.split("\n").filter(Boolean)) {
-      Promise.all([getStatus(id), getBranches(id)]).then(
-        ([st, bs]) => {
-          if (dead) return;
-          const cur = bs.find((b) => b.isCurrent && !b.isRemote);
-          const dirty = changeCount(st);
-          setStats((s) => ({
-            ...s,
-            [id]: { dirty, behind: cur?.behind ?? 0, ahead: cur?.ahead ?? 0 },
-          }));
+      getRepoStat(id).then(
+        (stat) => {
+          if (!dead) setStats((s) => ({ ...s, [id]: stat }));
         },
         () => {}, // a repo that vanished just shows no dot
       );

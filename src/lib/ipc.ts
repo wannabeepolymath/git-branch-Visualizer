@@ -168,6 +168,15 @@ export const reorderRepos = (repoIds: string[]): Promise<Settings> =>
 export const setActiveRepo = (repoId: string): Promise<Settings> =>
   invoke("set_active_repo", { repoId });
 
+export interface RepoStat {
+  dirty: number; // changed paths in the main worktree
+  behind: number; // current branch vs its upstream
+  ahead: number;
+}
+
+export const getRepoStat = (repoId: string): Promise<RepoStat> =>
+  invoke("repo_stat", { repoId });
+
 export const getBranches = (repoId: string): Promise<BranchInfo[]> =>
   invoke("get_branches", { repoId });
 

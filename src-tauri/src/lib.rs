@@ -91,6 +91,7 @@ pub fn run() {
             commands::get_log,
             commands::get_commit,
             commands::get_status,
+            commands::repo_stat,
             commands::diff_file,
             commands::diff_commit_file,
             commands::stage_files,

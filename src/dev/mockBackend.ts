@@ -243,6 +243,10 @@ mockIPC(
         return settings;
       case "get_platform_info":
         return { platform: "macos", shortcutSupported: true, canSelfUpdate: false };
+      case "repo_stat":
+        return a.repoId === "bv"
+          ? { dirty: 5, ahead: 2, behind: 0 }
+          : { dirty: 0, ahead: 0, behind: a.repoId === "b2" ? 3 : 0 };
       case "get_branches":
         return a.repoId === "bv"
           ? branches
