@@ -1,0 +1,44 @@
+// Run in Bun with a fake Tauri bridge. No desktop window or Git processes.
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { getBranches, getLog, getStatus, type CommitInfo } from "./ipc";
+
+Object.assign(globalThis, { window: {} });
+const calls: string[] = [];
+const hints: unknown[] = [];
+let finish!: () => void;
+const pending = new Promise<void>((resolve) => (finish = resolve));
+mockIPC((command, args) => {
+  calls.push(command);
+  if (command === "get_log") hints.push((args as { linearHint: boolean }).linearHint);
+  return pending;
+});
+
+function check(value: boolean, message: string) {
+  if (!value) throw new Error(message);
+}
+
+const branches = getBranches("app");
+const status = getStatus("app", "work");
+check(branches === getBranches("app"), "App and Worktrees must share the branch read");
+check(status === getStatus("app", "work"), "Changes and App must share the status read");
+check(branches !== getBranches("other"), "projects are separate");
+check(status !== getStatus("app", "other"), "worktrees are separate");
+check(calls.length === 4, "one Git request per command and target");
+await Promise.resolve();
+check(branches !== getBranches("app"), "a refresh must not join an older in-flight read");
+check(status !== getStatus("app", "work"), "a later status read must be fresh");
+finish();
+
+const commit = (hash: string, ...parents: string[]): CommitInfo =>
+  ({ hash, parents, refs: [], timestamp: 1, subject: hash });
+const page = [commit("c", "b"), commit("b", "a")];
+const refs = ["main"];
+await getLog("app", refs, 0, 2, "", page);
+await getLog("app", refs, 0, 2);
+await getLog("app", [], 0, 2, "", page);
+await getLog("app", refs, 2, 2, "", page);
+await getLog("app", refs, 0, 2, "text", page);
+await getLog("app", refs, 0, 3, "", page);
+await getLog("app", refs, 0, 2, "", [commit("m", "b", "a"), page[1]]);
+check(hints.length === 7 && hints.every((h, i) => h === (i === 0)), "linear history eligibility");
+console.log("ipc.check: all assertions passed");

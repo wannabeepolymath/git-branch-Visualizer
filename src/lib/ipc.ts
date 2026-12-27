@@ -177,8 +177,24 @@ export interface RepoStat {
 export const getRepoStat = (repoId: string): Promise<RepoStat> =>
   invoke("repo_stat", { repoId });
 
-export const getBranches = (repoId: string): Promise<BranchInfo[]> =>
-  invoke("get_branches", { repoId });
+// App and the active tab can request the same data in one React effect
+// flush. Forget the promise before the next refresh, even if Git is still busy.
+function shareRead<A extends (string | undefined)[], T>(read: (...args: A) => Promise<T>) {
+  const pending = new Map<string, Promise<T>>();
+  return (...args: A) => {
+    const key = JSON.stringify(args);
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const result = read(...args);
+    pending.set(key, result);
+    queueMicrotask(() => pending.delete(key));
+    return result;
+  };
+}
+
+export const getBranches = shareRead((repoId: string): Promise<BranchInfo[]> =>
+  invoke("get_branches", { repoId }),
+);
 
 // Only the Worktrees tab requests per-checkout status. Keep the unchecked
 // dirty flag out of navigation's type so it can't be mistaken for "clean".
@@ -230,8 +246,9 @@ export const diffCommitFile = (repoId: string, hash: string, path: string): Prom
 
 // `worktreePath` routes the action to a linked worktree's working dir. Omit (or
 // pass undefined) to act on the repo's main worktree.
-export const getStatus = (repoId: string, worktreePath?: string): Promise<WorkingStatus> =>
-  invoke("get_status", { repoId, worktreePath });
+export const getStatus = shareRead((repoId: string, worktreePath?: string): Promise<WorkingStatus> =>
+  invoke("get_status", { repoId, worktreePath }),
+);
 
 /** Unified diff for one path. `staged` = index vs HEAD; else worktree vs index. */
 export const diffFile = (
