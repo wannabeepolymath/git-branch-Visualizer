@@ -229,6 +229,20 @@ export default function App() {
       return cur.includes(ref) ? cur.filter((r) => r !== ref) : [...cur, ref];
     });
   }, []);
+  const selectInDialog = useCallback(
+    (ref: string | null, additive: boolean) => {
+      selectRef(ref, additive);
+      if (!additive) setBranchesDialog(false);
+    },
+    [selectRef],
+  );
+  const compareInDialog = useCallback(
+    (base: string, head: string) => {
+      setBranchesDialog(false);
+      openCompare(base, head);
+    },
+    [openCompare],
+  );
 
   useEffect(() => {
     getSettings()
@@ -692,14 +706,8 @@ export default function App() {
             worktreeArg={worktreeArg}
             onFocusWorktree={setFocusedWorktree}
             selectedRefs={selectedRefs}
-            onSelect={(ref, additive) => {
-              selectRef(ref, additive);
-              if (!additive) setBranchesDialog(false);
-            }}
-            onCompare={(b, h) => {
-              setBranchesDialog(false);
-              openCompare(b, h);
-            }}
+            onSelect={selectInDialog}
+            onCompare={compareInDialog}
             showRemoteDefault={settings.showRemoteBranches}
             newFrom={focusedRef}
             inDialog

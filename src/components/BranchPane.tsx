@@ -1,4 +1,4 @@
-import { memo, useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import {
   addWorktree,
   checkout,
@@ -43,27 +43,7 @@ function Group({
   );
 }
 
-// Memoized: App re-renders on every search keystroke, sidebar-drag mousemove and
-// toast, and this list builds a row per branch (no virtualization). Every prop App
-// passes is stable unless its data actually changed.
-// ponytail: not virtualized; renders only on real changes now — window it if the
-// filter ever lags on thousands of branches.
-export const BranchPane = memo(function BranchPane({
-  repoId,
-  branches,
-  worktrees,
-  focusedWorktreePath,
-  worktreeArg,
-  onFocusWorktree,
-  selectedRefs,
-  onSelect,
-  onCompare,
-  showRemoteDefault,
-  newFrom,
-  inDialog = false,
-  onToast,
-  onChanged,
-}: {
+type BranchProps = {
   repoId: string;
   branches: BranchInfo[];
   worktrees: WorktreeMetadata[];
@@ -80,12 +60,39 @@ export const BranchPane = memo(function BranchPane({
   newFrom: string;
   /** Rendered in the narrow-window Branches dialog rather than as the sidebar. */
   inDialog?: boolean;
-  /** Unused here; changing it re-renders the list so relative times ("3h") stay
-   *  current when a refresh (e.g. reopening the window) finds no branch changed. */
-  refreshKey: number;
   onToast: (msg: string) => void;
   onChanged: () => void;
-}) {
+};
+
+// Refresh the tooltips on reopen, but only rebuild the rows if a label
+// actually changed. The space-separated labels compare by value in memo.
+export const BranchPane = memo(function BranchPane({
+  refreshKey,
+  ...props
+}: BranchProps & { refreshKey: number }) {
+  const ages = useMemo(
+    () => props.branches.map((b) => relTime(b.lastCommitTime)).join(" "),
+    [props.branches, refreshKey],
+  );
+  return <BranchList {...props} ages={ages} />;
+});
+
+const BranchList = memo(function BranchList({
+  repoId,
+  branches,
+  worktrees,
+  focusedWorktreePath,
+  worktreeArg,
+  onFocusWorktree,
+  selectedRefs,
+  onSelect,
+  onCompare,
+  showRemoteDefault,
+  newFrom,
+  inDialog = false,
+  onToast,
+  onChanged,
+}: BranchProps & { ages: string }) {
   const [filter, setFilter] = useState("");
   const [openLocal, setOpenLocal] = useState(true);
   const [openRemote, setOpenRemote] = useState(showRemoteDefault);
