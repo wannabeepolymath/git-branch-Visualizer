@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import {
   addWorktree,
   checkout,
@@ -64,17 +64,35 @@ type BranchProps = {
   onChanged: () => void;
 };
 
-// Refresh the tooltips on reopen, but only rebuild the rows if a label
-// actually changed. The space-separated labels compare by value in memo.
+// The app container is 100vw. At this breakpoint the sidebar is hidden
+// and the branch button opens a separate dialog (see workspace.css).
+const narrow = "(max-width: 960px)";
+
 export const BranchPane = memo(function BranchPane({
   refreshKey,
   ...props
 }: BranchProps & { refreshKey: number }) {
+  // Defer mounting hundreds of hidden buttons until the first wide view.
+  // Keep them mounted after that so resizing preserves filter and scroll.
+  const [mounted, setMounted] = useState(() => props.inDialog || !window.matchMedia(narrow).matches);
+  useEffect(() => {
+    if (mounted) return;
+    const media = window.matchMedia(narrow);
+    const check = () => {
+      if (!media.matches) setMounted(true);
+    };
+    media.addEventListener("change", check);
+    check();
+    return () => media.removeEventListener("change", check);
+  }, [mounted]);
+
+  // Refresh the tooltips on reopen, but only rebuild the rows if a label
+  // actually changed. The space-separated labels compare by value in memo.
   const ages = useMemo(
-    () => props.branches.map((b) => relTime(b.lastCommitTime)).join(" "),
-    [props.branches, refreshKey],
+    () => mounted ? props.branches.map((b) => relTime(b.lastCommitTime)).join(" ") : "",
+    [mounted, props.branches, refreshKey],
   );
-  return <BranchList {...props} ages={ages} />;
+  return mounted ? <BranchList {...props} ages={ages} /> : null;
 });
 
 const BranchList = memo(function BranchList({
