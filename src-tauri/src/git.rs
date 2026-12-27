@@ -588,29 +588,42 @@ pub fn get_branches(repo: &str, include_remotes: bool) -> Result<Vec<BranchInfo>
     let (mut rows, commit_of) = parse_refs(&out, include_remotes);
     let mut cache = lock(&AHEAD_BEHIND);
     let mut fresh = AheadBehind::new();
-    let mut misses = Vec::new(); // (row index, pair)
+    // Branches can share both tips. Count each distinct range once, and
+    // leave the listing's default 0/0 alone when the tips are identical.
+    let mut misses = HashMap::new();
     for (i, row) in rows.iter_mut().enumerate() {
         let Some(key) = pair(row, &commit_of) else { continue };
+        if key.0 == key.1 {
+            continue;
+        }
         match cache.get(&key) {
             Some(&ab) => {
                 (row.0.ahead, row.0.behind) = ab;
                 fresh.insert(key, ab);
             }
-            None => misses.push((i, key)),
+            None => {
+                misses.entry(key).or_insert_with(Vec::new).push(i);
+                if misses.len() > MAX_SINGLE_COUNTS {
+                    break; // the bulk path below re-reads every row
+                }
+            }
         }
     }
     if misses.len() <= MAX_SINGLE_COUNTS {
-        // A commit or a pull moves only a few branches: count just those, in parallel.
+        // Keep the ranges beside their row indices in the same order as the jobs.
+        let misses: Vec<_> = misses.into_iter().collect();
         let counted: Vec<Option<(u32, u32)>> = std::thread::scope(|s| {
             let jobs: Vec<_> = misses
                 .iter()
-                .map(|(_, (b, u))| s.spawn(move || count_ahead_behind(repo, b, u)))
+                .map(|((b, u), _)| s.spawn(move || count_ahead_behind(repo, b, u)))
                 .collect();
             jobs.into_iter().map(|j| j.join().ok().flatten()).collect()
         });
         if counted.iter().all(Option::is_some) {
-            for ((i, key), ab) in misses.into_iter().zip(counted.into_iter().flatten()) {
-                (rows[i].0.ahead, rows[i].0.behind) = ab;
+            for ((key, indices), ab) in misses.into_iter().zip(counted.into_iter().flatten()) {
+                for i in indices {
+                    (rows[i].0.ahead, rows[i].0.behind) = ab;
+                }
                 fresh.insert(key, ab);
             }
             *cache = fresh; // ponytail: only this listing's pairs — it serves the active repo
@@ -1825,9 +1838,15 @@ mod tests {
         git(&repo, &["branch", "up"]).unwrap();
         commit(&repo, "a", "2", "main 1");
         for i in 0..12 {
-            // 12 tracked branches: more misses than MAX_SINGLE_COUNTS → bulk path
-            git(&repo, &["branch", &format!("b{i}"), "main"]).unwrap();
-            git(&repo, &["branch", &format!("--set-upstream-to=up"), &format!("b{i}")]).unwrap();
+            let start = if i == 0 { "up" } else { "main" };
+            git(&repo, &["branch", &format!("b{i}"), start]).unwrap();
+            git(&repo, &["branch", "--set-upstream-to=up", &format!("b{i}")]).unwrap();
+        }
+        assert_eq!(shown(&repo), truth(&repo), "identical tips and repeated ranges");
+        // Give each branch a distinct range to exercise the bulk path.
+        for i in 0..12 {
+            commit(&repo, "a", &format!("v{i}"), "advance");
+            git(&repo, &["branch", "-f", &format!("b{i}"), "main"]).unwrap();
         }
         assert_eq!(shown(&repo), truth(&repo), "cold: bulk path");
         assert_eq!(shown(&repo), truth(&repo), "warm: all cached");
