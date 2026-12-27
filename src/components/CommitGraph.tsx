@@ -281,6 +281,7 @@ export const CommitGraph = memo(function CommitGraph({
   pageSize,
   refreshKey,
   search,
+  searchNow,
   head,
   remotes,
   currentBranch,
@@ -299,6 +300,7 @@ export const CommitGraph = memo(function CommitGraph({
   pageSize: number;
   refreshKey: number;
   search: string; // raw text from the search box
+  searchNow: boolean; // pasted or submitted with Enter
   /** Pane header (title bar, search row, uncommitted-changes card). */
   head: ReactNode;
   /** Remote names ("origin"), so a row's pill prefers a local ref. */
@@ -318,12 +320,29 @@ export const CommitGraph = memo(function CommitGraph({
   onToast: (msg: string) => void;
   onChanged: () => void;
 }) {
-  // First page per (repo, refs), from the last visit: shown at once on a project or
-  // tab switch while the fresh read runs. Not for searches.
+  // Only ordinary history goes in the session cache. Keep at most the last
+  // search page in this view, and invalidate it on a refresh or target change.
   const logKey = `log:${repoId}\n${refs.join("\n")}\n${pageSize}`;
-  const [commits, setCommits] = useState<CommitInfo[]>(() => cached(logKey) ?? []);
-  const [loading, setLoading] = useState(() => !cached(logKey));
-  const [done, setDone] = useState(false);
+  const lastSearch = useRef<{ query: string; page: CommitInfo[] } | null>(null);
+  useEffect(() => {
+    lastSearch.current = null;
+  }, [logKey, refreshKey]);
+  const term = search.trim();
+  const [query, setQuery] = useState(term);
+  useEffect(() => {
+    if (term === query) return;
+    if (!term || searchNow || lastSearch.current?.query === term) {
+      setQuery(term);
+      return;
+    }
+    const t = setTimeout(() => setQuery(term), 250);
+    return () => clearTimeout(t);
+  }, [term, query, searchNow]);
+  const searching = query !== "";
+  const initial = searching ? undefined : cached<CommitInfo[]>(logKey);
+  const [commits, setCommits] = useState<CommitInfo[]>(() => initial ?? []);
+  const [loading, setLoading] = useState(!initial);
+  const [done, setDone] = useState(!!initial && initial.length < pageSize);
   // First row under the viewport's top edge, not raw scrollTop: the list renders
   // when this changes (every row), not on every scroll event.
   const [scrollRow, setScrollRow] = useState(0);
@@ -337,15 +356,6 @@ export const CommitGraph = memo(function CommitGraph({
   const [menu, setMenu] = useState<{ x: number; y: number; commit: CommitInfo } | null>(null);
   const [refsMenu, setRefsMenu] = useState<{ x: number; y: number; refs: string[] } | null>(null);
   const [prompt, setPrompt] = useState<{ x: number; y: number; hash: string } | null>(null);
-  const [query, setQuery] = useState(""); // debounced `search`; drives the log query
-  useEffect(() => {
-    const t = setTimeout(() => setQuery(search.trim()), 250);
-    return () => clearTimeout(t);
-  }, [search]);
-  // A filtered log has gaps, so lanes can't connect — the rail is hidden while searching.
-  // On clearing search the old results survive until the reset effect runs.
-  const [filteredResults, setFilteredResults] = useState(false);
-  const searching = query !== "" || filteredResults;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const loadingMoreRef = useRef(false);
@@ -362,32 +372,52 @@ export const CommitGraph = memo(function CommitGraph({
   // Array identity changes each render; a joined key drives the reload effect. \n can't appear in a ref name.
   const refsKey = refs.join("\n");
 
-  // Initial load / branch or repo switch: reset everything.
+  // Reset before painting a new target. In particular, never draw a graph
+  // through search results (which have gaps) when clearing the query.
+  const [target, setTarget] = useState({ logKey, query });
+  const resetting = target.logKey !== logKey || target.query !== query;
+  if (resetting) {
+    setTarget({ logKey, query });
+    const hit = target.logKey === logKey && lastSearch.current?.query === query
+      ? lastSearch.current.page
+      : initial;
+    setCommits(hit ?? []);
+    setDone(!!hit && hit.length < pageSize);
+    setLoading(!hit || searching);
+    setPicked(null);
+    setMenu(null);
+    setRefsMenu(null);
+    setPrompt(null);
+    setNarrowOpen(false);
+    setScrollRow(0);
+  }
+
+  const seenRefreshKey = useRef(refreshKey);
   useEffect(() => {
     let live = true;
+    // A target change and a refresh in one render need just this first page.
+    seenRefreshKey.current = refreshKey;
     // A refresh that lands first bumps the generation: this older page must not
     // overwrite it. Deps don't change on a refresh, so `live` alone can't tell.
     const gen = ++queryGenRef.current;
-    const hit = query ? undefined : cached<CommitInfo[]>(logKey);
-    setFilteredResults(query !== "");
-    setCommits(hit ?? []);
-    setDone(hit ? hit.length < pageSize : false);
-    setLoading(!hit);
-    setPicked(null);
-    setNarrowOpen(false);
-    setScrollRow(0);
     containerRef.current?.scrollTo(0, 0);
-    getLog(repoId, refs, 0, pageSize, query, hit)
+    getLog(repoId, refs, 0, pageSize, query, initial)
       .then((cs) => {
         if (!live || gen !== queryGenRef.current) return;
-        if (!query) remember(logKey, cs);
+        if (query) lastSearch.current = { query, page: cs };
+        else remember(logKey, cs);
         setDone(cs.length < pageSize);
         // Same as the cached page (the usual case): no re-layout or re-render.
         if (!sameCommits(commitsRef.current, cs)) setCommits(cs);
       })
       .catch((e: unknown) => {
         // a superseded search is killed: not news
-        if (live && gen === queryGenRef.current) onToast(String(e));
+        if (!live || gen !== queryGenRef.current) return;
+        if (query) {
+          lastSearch.current = null;
+          setCommits([]);
+        }
+        onToast(String(e));
       })
       .finally(() => {
         if (live) setLoading(false);
@@ -401,7 +431,6 @@ export const CommitGraph = memo(function CommitGraph({
   // as the user is (rounded up to whole pages) — not every page loaded so far,
   // which on a deep scroll meant 5,000 commits and 1 MB per refresh. Rows below
   // are dropped and lazy-load again.
-  const seenRefreshKey = useRef(refreshKey);
   useEffect(() => {
     // Mount (incl. returning from Settings): the load effect above already fetches.
     if (refreshKey === seenRefreshKey.current) return;
@@ -484,7 +513,7 @@ export const CommitGraph = memo(function CommitGraph({
   // continues the previous layout instead of redoing it (loadMore appends).
   const layoutRef = useRef<{ commits: CommitInfo[]; layout: GraphLayout } | null>(null);
   const { rows, maxLanes } = useMemo(() => {
-    if (searching) {
+    if (searching || resetting) {
       layoutRef.current = null;
       return NO_LAYOUT;
     }
@@ -494,7 +523,7 @@ export const CommitGraph = memo(function CommitGraph({
     const layout = appended ? layoutGraph(commits, p.layout) : layoutGraph(commits);
     layoutRef.current = { commits, layout };
     return layout;
-  }, [commits, searching]);
+  }, [commits, searching, resetting]);
   const fullRailW = maxLanes * LANE_W + 5;
   // User-dragged rail width; null = auto (capped at MAX_RAIL_LANES). Never wider than the graph needs.
   const [railOverride, setRailOverride] = useState<number | null>(() => {

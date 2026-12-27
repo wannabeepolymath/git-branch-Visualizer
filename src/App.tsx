@@ -71,6 +71,7 @@ export default function App() {
   const [checkUpdates, setCheckUpdates] = useState(0);
   const [refreshKey, setRefreshKey] = useState(0);
   const [commitSearch, setCommitSearch] = useState("");
+  const [searchNow, setSearchNow] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [showSidebar, setShowSidebar] = useState(() => localStorage.getItem("bv.sidebar") !== "0");
   const [branchesDialog, setBranchesDialog] = useState(false);
@@ -474,8 +475,14 @@ export default function App() {
             value={commitSearch}
             placeholder="Message or hash"
             aria-label="Search commits"
-            onChange={(e) => setCommitSearch(e.target.value)}
-            onKeyDown={(e) => e.key === "Escape" && closeSearch()}
+            onChange={(e) => {
+              setCommitSearch(e.target.value);
+              setSearchNow((e.nativeEvent as InputEvent).inputType === "insertFromPaste");
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") closeSearch();
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) setSearchNow(true);
+            }}
             // Collapse back to the icon only when there's nothing to keep showing.
             onBlur={() => commitSearch === "" && setSearchOpen(false)}
           />
@@ -652,6 +659,7 @@ export default function App() {
                 pageSize={settings.commitsPerPage > 0 ? settings.commitsPerPage : 200}
                 refreshKey={refreshKey}
                 search={commitSearch}
+                searchNow={searchNow}
                 remotes={remotes}
                 currentBranch={focusedBranch}
                 marks={marks}
