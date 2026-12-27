@@ -207,9 +207,15 @@ export const getLog = (
   skip: number,
   limit: number,
   query = "", // message text, or a ≥7-char hash prefix
+  previous?: readonly CommitInfo[],
 ): Promise<CommitInfo[]> => {
   logSeq = Math.max(Date.now(), logSeq + 1);
-  return invoke("get_log", { repoId, refs, skip, limit, query, seq: logSeq });
+  // Don't speculate on a cold or merge-heavy page. Git validates the new
+  // rows independently, so this hint never substitutes for a fresh read.
+  const linearHint =
+    refs.length === 1 && !query && skip === 0 && previous?.length === limit &&
+    previous.every((c, i) => i === limit - 1 || c.parents.length === 1);
+  return invoke("get_log", { repoId, refs, skip, limit, query, seq: logSeq, linearHint });
 };
 
 export const getCommit = (repoId: string, hash: string): Promise<CommitDetail> =>

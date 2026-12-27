@@ -688,6 +688,29 @@ fn log_args(refs: &[String], skip: u32, limit: u32, query: &str) -> Vec<String> 
     args
 }
 
+/// With one starting revision and one parent at every step, Git never
+/// has two candidates to order, even when commit clocks run backwards.
+/// Never accept dropped rows. A short walk must reach a root.
+fn linear_page(out: &str, limit: u32) -> Option<Vec<CommitInfo>> {
+    let rows: Vec<_> = out.lines().map(parse_log_line).collect::<Option<_>>()?;
+    if rows.len() != limit as usize && !rows.last()?.parents.is_empty() {
+        return None;
+    }
+    for pair in rows.windows(2) {
+        if pair[0].parents.len() != 1 || pair[0].parents[0] != pair[1].hash {
+            return None;
+        }
+    }
+    Some(rows)
+}
+
+/// Only the unfiltered prefix of one literal branch, never a revision range.
+fn can_try_linear(refs: &[String], skip: u32, query: &str) -> bool {
+    let [name] = refs else { return false };
+    skip == 0 && query.is_empty() && !name.is_empty() && !name.starts_with('-')
+        && !name.contains("..") && !name.contains(['^', '~', ':', '{', '}'])
+}
+
 /// Log the union of the given refs. Empty `refs` means all branches/remotes/tags
 /// and HEAD.
 /// A non-empty `query` filters by commit message; a query that is a (≥7 char)
@@ -699,6 +722,7 @@ pub fn get_log(
     limit: u32,
     query: &str,
     seq: u64,
+    linear_hint: bool,
 ) -> Result<Vec<CommitInfo>, String> {
     let query = query.trim();
     let key = format!("{repo}\n{query}");
@@ -715,6 +739,17 @@ pub fn get_log(
         }
     }
     let args = log_args(refs, skip, limit, query);
+    // --date-order can traverse the whole repository before the first row.
+    // A prior straight page is only a hint. Read Git again and prove the
+    // ordering on the new rows. A new merge falls through to the usual walk.
+    if linear_hint && can_try_linear(refs, skip, query) {
+        let fast: Vec<_> = args.iter().map(String::as_str).filter(|a| *a != "--date-order").collect();
+        if let Ok(out) = git(repo, &fast) {
+            if let Some(rows) = linear_page(&out, limit) {
+                return Ok(rows);
+            }
+        }
+    }
     let out = if query.is_empty() {
         git_owned(repo, &args)?
     } else {
@@ -2069,14 +2104,54 @@ mod tests {
     }
 
     #[test]
+    fn only_complete_single_tip_chains_can_skip_date_order() {
+        let refs = ["origin/feature".into()];
+        assert!(can_try_linear(&refs, 0, ""));
+        assert!(!can_try_linear(&refs, 1, ""));
+        assert!(!can_try_linear(&refs, 0, "query"));
+        assert!(!can_try_linear(&[], 0, ""));
+        assert!(!can_try_linear(&["a".into(), "b".into()], 0, ""));
+        for name in ["--all", "a..b", "a...b", "^base", "merge^@", "main~2"] {
+            assert!(!can_try_linear(&[name.into()], 0, ""));
+        }
+        let page = "a\0b\0child\x001\0main\nb\0c\0parent\x002\0tag: v1";
+        let rows = linear_page(page, 2).unwrap();
+        assert_eq!(rows[1].refs, ["tag:v1"]);
+        assert!(linear_page(page, 3).is_none());
+        assert!(linear_page(&page.replace("c\0parent", "\0parent"), 3).is_some());
+        assert!(linear_page(&page.replace("child", "child\nextra"), 2).is_none());
+        assert!(linear_page(&page.replace("b\0child", "x\0child"), 2).is_none());
+        assert!(linear_page(&page.replace("b\0child", "b c\0child"), 2).is_none());
+    }
+
+    #[test]
+    fn history_hint_reads_fresh_commits_and_falls_back_after_a_merge() {
+        let repo = scratch_repo("linear-log");
+        let refs = ["main".to_string()];
+        let read = |hint| get_log(&repo, &refs, 0, 3, "", 0, hint).unwrap();
+        commit(&repo, "a", "1", "one");
+        git(&repo, &["branch", "side"]).unwrap();
+        commit(&repo, "a", "2", "two");
+        commit(&repo, "a", "3", "three");
+        assert_eq!(read(true)[0].subject, "three");
+        commit(&repo, "a", "4", "four");
+        assert_eq!(read(true)[0].subject, "four");
+        git(&repo, &["checkout", "-q", "side"]).unwrap();
+        commit(&repo, "b", "1", "side");
+        git(&repo, &["checkout", "-q", "main"]).unwrap();
+        git(&repo, &["merge", "-q", "--no-edit", "side"]).unwrap();
+        assert_eq!(format!("{:?}", read(true)), format!("{:?}", read(false)));
+    }
+
+    #[test]
     fn default_log_includes_a_detached_head() {
         let repo = scratch_repo("detached-log");
-        assert!(get_log(&repo, &[], 0, 50, "", 0).unwrap().is_empty(), "unborn HEAD is no error");
+        assert!(get_log(&repo, &[], 0, 50, "", 0, false).unwrap().is_empty(), "unborn HEAD is no error");
         commit(&repo, "a", "1", "base");
         git(&repo, &["checkout", "-q", "--detach"]).unwrap();
         commit(&repo, "a", "2", "detached only");
         let subjects = |refs: &[String]| -> Vec<String> {
-            get_log(&repo, refs, 0, 50, "", 0).unwrap().into_iter().map(|c| c.subject).collect()
+            get_log(&repo, refs, 0, 50, "", 0, false).unwrap().into_iter().map(|c| c.subject).collect()
         };
         assert_eq!(subjects(&[]), ["detached only", "base"]);
         assert_eq!(subjects(&["main".to_string()]), ["base"], "explicit refs unchanged");

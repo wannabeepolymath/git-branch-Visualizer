@@ -377,7 +377,7 @@ export const CommitGraph = memo(function CommitGraph({
     setNarrowOpen(false);
     setScrollRow(0);
     containerRef.current?.scrollTo(0, 0);
-    getLog(repoId, refs, 0, pageSize, query)
+    getLog(repoId, refs, 0, pageSize, query, hit)
       .then((cs) => {
         if (!live || gen !== queryGenRef.current) return;
         if (!query) remember(logKey, cs);
@@ -411,7 +411,7 @@ export const CommitGraph = memo(function CommitGraph({
     // Deps are [refreshKey] alone, so `live` never trips on a repo/refs switch —
     // only the generation catches a page fetched for the previous target.
     const gen = queryGenRef.current;
-    getLog(repoId, refs, 0, limit, query)
+    getLog(repoId, refs, 0, limit, query, commitsRef.current)
       .then((cs) => {
         if (!live || gen !== queryGenRef.current) return;
         setDone(cs.length < limit);

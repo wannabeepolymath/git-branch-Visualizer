@@ -336,9 +336,10 @@ pub async fn get_log(
     limit: u32,
     query: String,
     seq: u64,
+    linear_hint: Option<bool>,
 ) -> Result<Vec<git::CommitInfo>, String> {
     let path = state.repo_path(&repo_id)?;
-    git::get_log(&path, &refs, skip, limit, &query, seq)
+    git::get_log(&path, &refs, skip, limit, &query, seq, linear_hint.unwrap_or(false))
 }
 
 #[tauri::command]
