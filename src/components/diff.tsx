@@ -1,5 +1,5 @@
 // File rows and diffs shared by History, Changes, Compare and Reviews.
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import type { FileChange } from "../lib/ipc";
 import { parseDiff } from "../lib/parseDiff";
 
@@ -99,7 +99,7 @@ export function ActBtn({
 }
 
 // The backend sends at most 600 lines, ending in DIFF_TRUNCATED when it cut more.
-export function DiffView({ text }: { text: string | null }) {
+export const DiffView = memo(function DiffView({ text }: { text: string | null }) {
   if (text === null) return <div className="blank">Loading diff…</div>;
   const hunks = parseDiff(text);
   if (hunks.length === 0) return <div className="blank">No textual changes</div>;
@@ -129,4 +129,4 @@ export function DiffView({ text }: { text: string | null }) {
       ))}
     </div>
   );
-}
+});

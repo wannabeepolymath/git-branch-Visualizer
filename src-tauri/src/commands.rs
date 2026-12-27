@@ -298,8 +298,12 @@ pub async fn get_branches(
 pub async fn get_worktrees(
     state: State<'_, AppState>,
     repo_id: String,
+    metadata_only: Option<bool>,
 ) -> Result<Vec<git::WorktreeInfo>, String> {
     let path = state.repo_path(&repo_id)?;
+    if metadata_only == Some(true) {
+        return git::worktree_metadata(&path);
+    }
     git::get_worktrees(&path)
 }
 

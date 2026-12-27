@@ -3,7 +3,7 @@ import {
   addRepo,
   getBranches,
   getPlatformInfo,
-  getWorktrees,
+  getWorktreeMetadata,
   getSettings,
   openWorktree,
   normalizeTheme,
@@ -17,7 +17,7 @@ import {
   type BranchInfo,
   type PlatformInfo,
   type Settings,
-  type WorktreeInfo,
+  type WorktreeMetadata,
 } from "./lib/ipc";
 import { cached, remember } from "./lib/cache";
 import { BranchPane } from "./components/BranchPane";
@@ -52,7 +52,7 @@ export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [platform, setPlatform] = useState<PlatformInfo | null>(null);
   const [branches, setBranches] = useState<BranchInfo[]>([]);
-  const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
+  const [worktrees, setWorktrees] = useState<WorktreeMetadata[]>([]);
   // Path of the worktree the app is acting on. "" means "not yet resolved" — the
   // worktrees fetch defaults it to the main worktree and self-heals if it vanishes.
   const [focusedWorktree, setFocusedWorktree] = useState<string>("");
@@ -110,7 +110,7 @@ export default function App() {
     // Never the old project's lists (their menus would act on the new repo id):
     // this project's lists from its last visit, if any, while fresh ones load.
     setBranches(cached<BranchInfo[]>(`branches:${repoId}`) ?? []);
-    setWorktrees(cached<WorktreeInfo[]>(`worktrees:${repoId}`) ?? []);
+    setWorktrees(cached<WorktreeMetadata[]>(`worktrees:${repoId}`) ?? []);
     // A worktree picked in the Worktrees tab is the target from the first render
     // (the listing still validates it); otherwise "" re-defaults on next fetch.
     const want = pendingFocus.current;
@@ -135,7 +135,7 @@ export default function App() {
     error: workStatusError,
     reload: reloadStatus,
   } = useWorkingStatus(repoId, worktreeArg, refreshKey, show);
-  const dirtyCount = changeCount(workStatus);
+  const dirtyCount = useMemo(() => changeCount(workStatus), [workStatus]);
   const focusedTree = worktrees.find((w) => w.path === focusedWorktree);
   const focusedBranch = focusedTree?.branch ?? null;
   const focusedBranchInfo = branches.find((b) => !b.isRemote && b.name === focusedBranch) ?? null;
@@ -204,11 +204,9 @@ export default function App() {
       ),
     [reviews.checkpoints],
   );
-  const compareBase = comparePair?.base ?? defaultBase(branches);
   // A detached focused worktree: its own commit. "HEAD" would resolve in the
   // repo's main worktree, which is not what the user is looking at.
-  const focusedRef =
-    focusedBranch ?? worktrees.find((w) => w.path === focusedWorktree)?.head ?? "HEAD";
+  const focusedRef = focusedBranch ?? focusedTree?.head ?? "HEAD";
   const compareHead = comparePair?.head ?? focusedRef;
   const openCompare = useCallback(
     (base: string, head: string) => {
@@ -297,7 +295,7 @@ export default function App() {
       return;
     }
     let live = true;
-    getWorktrees(repoId)
+    getWorktreeMetadata(repoId)
       .then((ws) => {
         if (!live) return;
         remember(`worktrees:${repoId}`, ws);
@@ -593,7 +591,7 @@ export default function App() {
             <CompareView
               repoId={activeRepo.id}
               branches={branches}
-              base={compareBase}
+              base={comparePair?.base ?? defaultBase(branches)}
               head={compareHead}
               onChange={(base, head) => setComparePair({ base, head })}
               refreshKey={refreshKey}

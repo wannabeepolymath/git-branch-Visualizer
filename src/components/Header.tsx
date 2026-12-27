@@ -22,6 +22,7 @@ import {
   type RepoInfo,
   type Settings,
 } from "../lib/ipc";
+import { changeCount } from "./ChangesView";
 import { relTime } from "../lib/relTime";
 import { ContextMenu, PromptPopover, useDismiss, type MenuItem } from "./ContextMenu";
 import { Icon, type IconName } from "./Icon";
@@ -189,6 +190,7 @@ export function useBranchMenu(
     const r = el.getBoundingClientRect();
     setAt((cur) => (cur?.el === el ? null : { x: r.left, y: r.bottom + 4, el }));
   };
+  if (!at) return { open, menu: null };
   const items: MenuItem[] = branches
     .filter((b) => !b.isRemote)
     .map((b) => ({
@@ -204,7 +206,7 @@ export function useBranchMenu(
           .catch((err: unknown) => onToast(String(err)));
       },
     }));
-  const menu = at && (
+  const menu = (
     <ContextMenu x={at.x} y={at.y} items={items} anchor={at.el} onClose={() => setAt(null)} />
   );
   return { open, menu };
@@ -270,7 +272,7 @@ export function Header({
         ([st, bs]) => {
           if (dead) return;
           const cur = bs.find((b) => b.isCurrent && !b.isRemote);
-          const dirty = new Set([...st.staged, ...st.unstaged].map((f) => f.path)).size;
+          const dirty = changeCount(st);
           setStats((s) => ({
             ...s,
             [id]: { dirty, behind: cur?.behind ?? 0, ahead: cur?.ahead ?? 0 },

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   diffFile,
   discardFiles,
@@ -70,8 +70,13 @@ export function useWorkingStatus(
   };
 }
 
-export const changeCount = (s: WorkingStatus | null) =>
-  s ? new Set([...s.staged, ...s.unstaged].map((f) => f.path)).size : 0;
+export function changeCount(s: WorkingStatus | null): number {
+  if (!s) return 0;
+  const paths = new Set<string>();
+  for (const f of s.staged) paths.add(f.path);
+  for (const f of s.unstaged) paths.add(f.path);
+  return paths.size;
+}
 
 const ROW_PAGE = 200;
 
@@ -133,23 +138,28 @@ export function ChangesView({
 
   const staged = status?.staged ?? [];
   const unstagedAll = status?.unstaged ?? [];
-  const conflicts = unstagedAll.filter((f) => f.status === "U");
-  const unstaged = unstagedAll.filter((f) => f.status !== "U");
-  const find = (key: Key) =>
-    (key.startsWith("s:") ? staged : unstagedAll).find((f) => f.path === key.slice(2));
+  const { conflicts, unstaged } = useMemo(() => {
+    const files = status?.unstaged ?? [];
+    const conflicts = files.filter((f) => f.status === "U");
+    return { conflicts, unstaged: conflicts.length ? files.filter((f) => f.status !== "U") : files };
+  }, [status]);
+  const find = (key: Key) => {
+    const path = key.slice(2);
+    return (key.startsWith("s:") ? staged : unstagedAll).find((f) => f.path === path);
+  };
   // Selection: the user's pick while it exists, else first conflict, staged, unstaged.
   const first = conflicts[0] ?? null;
-  const selKey: Key | null =
-    picked && find(picked)
-      ? picked
-      : first
-        ? `u:${first.path}`
-        : staged[0]
-          ? `s:${staged[0].path}`
-          : unstaged[0]
-            ? `u:${unstaged[0].path}`
-            : null;
-  const sel = selKey ? find(selKey) : undefined;
+  const pickedFile = picked ? find(picked) : undefined;
+  const selKey: Key | null = pickedFile
+    ? picked
+    : first
+      ? `u:${first.path}`
+      : staged[0]
+        ? `s:${staged[0].path}`
+        : unstaged[0]
+          ? `u:${unstaged[0].path}`
+          : null;
+  const sel = pickedFile ?? (selKey ? find(selKey) : undefined);
 
   // Load the selected file's diff; reload it when the status changes (the content
   // may have), keeping the old text on screen meanwhile.
@@ -388,7 +398,8 @@ export function ChangesView({
   };
 
   const shown = diff?.key === selKey ? diff : null;
-  const hunks = shown?.text ? parseDiff(shown.text).filter((h) => h.head).length : 0;
+  const text = shown?.text ?? null;
+  const hunks = useMemo(() => (text ? parseDiff(text).filter((h) => h.head).length : 0), [text]);
   const selStaged = selKey?.startsWith("s:") ?? false;
 
   return (
@@ -507,7 +518,7 @@ export function ChangesView({
                   </p>
                 </div>
               ) : (
-                <DiffView text={shown?.text ?? null} />
+                <DiffView text={text} />
               )}
             </div>
             <div className="bar slim topline">

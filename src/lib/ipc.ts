@@ -171,6 +171,12 @@ export const setActiveRepo = (repoId: string): Promise<Settings> =>
 export const getBranches = (repoId: string): Promise<BranchInfo[]> =>
   invoke("get_branches", { repoId });
 
+// Only the Worktrees tab requests per-checkout status. Keep the unchecked
+// dirty flag out of navigation's type so it can't be mistaken for "clean".
+export type WorktreeMetadata = Omit<WorktreeInfo, "dirty">;
+export const getWorktreeMetadata = (repoId: string): Promise<WorktreeMetadata[]> =>
+  invoke("get_worktrees", { repoId, metadataOnly: true });
+
 export const getWorktrees = (repoId: string): Promise<WorktreeInfo[]> =>
   invoke("get_worktrees", { repoId });
 

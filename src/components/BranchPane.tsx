@@ -7,7 +7,7 @@ import {
   pushBranch,
   renameBranch,
   type BranchInfo,
-  type WorktreeInfo,
+  type WorktreeMetadata,
 } from "../lib/ipc";
 import { relTime } from "../lib/relTime";
 import { ContextMenu, PromptPopover, type MenuItem } from "./ContextMenu";
@@ -66,7 +66,7 @@ export const BranchPane = memo(function BranchPane({
 }: {
   repoId: string;
   branches: BranchInfo[];
-  worktrees: WorktreeInfo[];
+  worktrees: WorktreeMetadata[];
   focusedWorktreePath: string;
   /** Focused worktree path to route checkout to; undefined = registered repo path. */
   worktreeArg: string | undefined;
@@ -308,7 +308,7 @@ export const BranchPane = memo(function BranchPane({
               {f ? "No matches" : "No local branches"}
             </p>
           ) : (
-            [...current, ...local].map(row)
+            openLocal && [...current, ...local].map(row)
           )}
         </Group>
         <Group
@@ -326,7 +326,7 @@ export const BranchPane = memo(function BranchPane({
                   : "Hidden — turn on “Show remote branches” in Settings"}
             </p>
           ) : (
-            remote.map(row)
+            openRemote && remote.map(row)
           )}
         </Group>
       </div>

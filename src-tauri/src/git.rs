@@ -484,10 +484,15 @@ pub fn parse_worktree_list(out: &str) -> Vec<WorktreeInfo> {
 
 // ---- git invocations ----
 
-/// List the repository's worktrees, each tagged with a cheap dirty flag.
-pub fn get_worktrees(repo: &str) -> Result<Vec<WorktreeInfo>, String> {
+/// Focus and branch navigation only need the listing, not a status in every checkout.
+pub fn worktree_metadata(repo: &str) -> Result<Vec<WorktreeInfo>, String> {
     let out = git(repo, &["worktree", "list", "--porcelain"])?;
-    let mut worktrees = parse_worktree_list(&out);
+    Ok(parse_worktree_list(&out))
+}
+
+/// The Worktrees tab also displays and filters by dirtiness.
+pub fn get_worktrees(repo: &str) -> Result<Vec<WorktreeInfo>, String> {
+    let mut worktrees = worktree_metadata(repo)?;
     // In parallel: one status per worktree, serially, measured 2.3 s for 11 of them
     // (each 70–800 ms). ponytail: one thread per worktree; a pool if anyone has 100.
     std::thread::scope(|s| {
@@ -1142,13 +1147,13 @@ fn branch_first(repo: &str, r: &str) -> String {
 
 /// A ref the user typed (or picked) must name a commit, and must not be readable
 /// as an option.
-fn verify_ref(repo: &str, r: &str) -> Result<(), String> {
+fn verify_ref(repo: &str, r: &str) -> Result<String, String> {
     let r = r.trim();
     if r.is_empty() || r.starts_with('-') {
         return Err(format!("not a valid ref: '{r}'"));
     }
     git(repo, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")])
-        .map(|_| ())
+        .map(|hash| hash.trim().to_string())
         .map_err(|_| format!("no commit named '{r}'"))
 }
 
@@ -1253,22 +1258,62 @@ pub struct ReviewState {
     pub rewritten: bool,
 }
 
+/// Resolve a refresh's local branches in one Git call. Include checkpoint
+/// names too: a branch named like a hash takes precedence in branch_first.
+/// Anything other than a direct commit uses the normal revision lookup.
+fn review_tips(repo: &str, items: &[(String, String)]) -> HashMap<String, String> {
+    if items.len() < 2 {
+        return HashMap::new();
+    }
+    let mut args = vec![
+        "for-each-ref".to_string(),
+        "--ignore-case".to_string(),
+        "--format=%(refname:lstrip=2)%00%(objectname)%00%(objecttype)".to_string(),
+    ];
+    for (checkpoint, branch) in items {
+        args.push(format!("refs/heads/{}", branch.trim()));
+        args.push(format!("refs/heads/{}", checkpoint.trim()));
+    }
+    let mut tips = HashMap::new();
+    if let Ok(out) = git_owned(repo, &args) {
+        for line in out.lines() {
+            let Some((name, hash)) = line.strip_suffix("\0commit").and_then(|l| l.split_once('\0')) else {
+                return HashMap::new();
+            };
+            // A loose ref can shadow a hash even with different casing on
+            // macOS. Let Git resolve those and any lossy UTF-8 names itself.
+            if name.contains(char::REPLACEMENT_CHARACTER)
+                || (name.len() == hash.len() && name.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return HashMap::new();
+            }
+            tips.insert(name.to_string(), hash.to_string());
+        }
+    }
+    tips
+}
+
 /// For each (checkpoint, branch): the branch tip and how far it moved past the
 /// checkpoint. A checkpoint equal to the branch name reports the tip with 0 new
 /// (used to start tracking a branch).
 pub fn review_states(repo: &str, items: &[(String, String)]) -> Vec<ReviewState> {
+    let tips = review_tips(repo, items);
     items
         .iter()
         .map(|(checkpoint, branch)| {
-            let (checkpoint, branch) = (&branch_first(repo, checkpoint), &branch_first(repo, branch));
-            let gone = ReviewState { tip: None, new: 0, rewritten: false };
-            if verify_ref(repo, branch).is_err() {
-                return gone;
-            }
-            let Ok(tip) = git(repo, &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", branch.trim())]) else {
-                return gone;
+            let tip = if let Some(tip) = tips.get(branch.trim()) {
+                if checkpoint.trim() == tip || checkpoint.trim() == branch.trim() {
+                    return ReviewState { tip: Some(tip.clone()), new: 0, rewritten: false };
+                }
+                tip.clone()
+            } else {
+                let branch = branch_first(repo, branch);
+                let Ok(tip) = verify_ref(repo, &branch) else {
+                    return ReviewState { tip: None, new: 0, rewritten: false };
+                };
+                tip
             };
-            let tip = tip.trim().to_string();
+            let checkpoint = &branch_first(repo, checkpoint);
             if verify_ref(repo, checkpoint).is_err() {
                 // The checkpoint commit is gone (garbage-collected): nothing to count from.
                 return ReviewState { tip: Some(tip), new: 0, rewritten: true };
@@ -2190,6 +2235,14 @@ mod tests {
         assert!(add_worktree(&repo, "bad..name", "main").is_err());
 
         std::fs::write(std::path::Path::new(&made).join("junk"), "x").unwrap();
+        let metadata = worktree_metadata(&repo).unwrap();
+        let full = get_worktrees(&repo).unwrap();
+        assert_eq!(metadata.len(), full.len());
+        for (m, w) in metadata.iter().zip(&full) {
+            assert_eq!((&m.path, &m.branch, &m.head), (&w.path, &w.branch, &w.head));
+            assert_eq!(w.dirty, w.branch.as_deref() == Some("feat/new"));
+        }
+        assert!(full.iter().any(|w| w.dirty));
         assert!(remove_worktree(&repo, &made, true).is_err(), "a worktree with untracked files must not be removed");
         std::fs::remove_file(std::path::Path::new(&made).join("junk")).unwrap();
         // Ignored files are listed back unless deleting them was confirmed.
@@ -2229,6 +2282,39 @@ mod tests {
 
         let gone = &review_states(&repo, &[(seen, "deleted-branch".into())])[0];
         assert_eq!(gone.tip, None);
+    }
+
+    #[test]
+    fn review_batch_matches_individual_lookups() {
+        let repo = scratch_repo("review-batch");
+        commit(&repo, "a", "1", "base");
+        let base = git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        git(&repo, &["branch", "topic/a"]).unwrap();
+        git(&repo, &["tag", "main"]).unwrap();
+        commit(&repo, "a", "2", "new");
+        let tip = git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let items = vec![
+            (tip.clone(), "main".to_string()),
+            (base.clone(), "topic/a".into()),
+            (base.clone(), "main".into()),
+            (tip.clone(), "topic/a".into()),
+            (base.clone(), "gone".into()),
+            ("missing".into(), "main".into()),
+            ("main".into(), "main".into()),
+            (base.clone(), tip.clone()),
+        ];
+        let check = || {
+            let expected: Vec<_> = items.iter().map(|i| review_states(&repo, std::slice::from_ref(i)).remove(0)).collect();
+            assert_eq!(review_states(&repo, &items), expected);
+        };
+        assert_eq!(review_tips(&repo, &items).get("main"), Some(&tip));
+        check();
+        // Even a full object id may be the name of a different local branch.
+        git(&repo, &["branch", &tip, "topic/a"]).unwrap();
+        check();
+        git(&repo, &["branch", "-D", &tip]).unwrap();
+        git(&repo, &["branch", &tip.to_ascii_uppercase(), "topic/a"]).unwrap();
+        check();
     }
 
     #[test]
