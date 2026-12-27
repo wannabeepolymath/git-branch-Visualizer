@@ -19,7 +19,7 @@ import {
   type CommitInfo,
 } from "../lib/ipc";
 import { cached, remember } from "../lib/cache";
-import { laneColor, layoutGraph, type GraphLayout, type GraphRow } from "../lib/graph";
+import { laneColor, layoutGraph, passingLanes, type GraphLayout, type GraphRow } from "../lib/graph";
 import { relTime } from "../lib/relTime";
 import { ContextMenu, Dialog, PromptPopover, useEscape, type MenuItem } from "./ContextMenu";
 import { DiffView, FileRow } from "./diff";
@@ -50,12 +50,16 @@ const railX = (lane: number) => 9 + lane * LANE_W;
 const H = ROW_H;
 const M = H / 2;
 
-function Rail({ row, railW }: { row: GraphRow; railW: number }) {
+const Rail = memo(function Rail({ row, railW }: { row: GraphRow; railW: number }) {
   const L = railX(row.lane);
+  // Allow a pixel for the stroke. Curves stay between their endpoint x values,
+  // so keep any curve with either end in view, even when the node is clipped.
+  const visibleLanes = Math.ceil((railW + 1 - railX(0)) / LANE_W);
   const paths: ReactNode[] = [];
-  for (const j of row.passes)
+  for (const j of passingLanes(row, visibleLanes))
     paths.push(<path key={`p${j}`} d={`M${railX(j)} 0V${H}`} style={{ stroke: laneColor(j) }} />);
   for (const j of row.ins) {
+    if (row.lane >= visibleLanes && j >= visibleLanes) continue;
     const x = railX(j);
     paths.push(
       <path
@@ -66,6 +70,7 @@ function Rail({ row, railW }: { row: GraphRow; railW: number }) {
     );
   }
   for (const j of row.outs) {
+    if (row.lane >= visibleLanes && j >= visibleLanes) continue;
     const x = railX(j);
     paths.push(
       <path
@@ -95,7 +100,7 @@ function Rail({ row, railW }: { row: GraphRow; railW: number }) {
       />
     </svg>
   );
-}
+});
 
 const refLabel = (r: string) => r.replace(/^tag:\s*/, "");
 
@@ -338,7 +343,9 @@ export const CommitGraph = memo(function CommitGraph({
     return () => clearTimeout(t);
   }, [search]);
   // A filtered log has gaps, so lanes can't connect — the rail is hidden while searching.
-  const searching = query !== "";
+  // On clearing search the old results survive until the reset effect runs.
+  const [filteredResults, setFilteredResults] = useState(false);
+  const searching = query !== "" || filteredResults;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const loadingMoreRef = useRef(false);
@@ -362,6 +369,7 @@ export const CommitGraph = memo(function CommitGraph({
     // overwrite it. Deps don't change on a refresh, so `live` alone can't tell.
     const gen = ++queryGenRef.current;
     const hit = query ? undefined : cached<CommitInfo[]>(logKey);
+    setFilteredResults(query !== "");
     setCommits(hit ?? []);
     setDone(hit ? hit.length < pageSize : false);
     setLoading(!hit);
@@ -433,7 +441,10 @@ export const CommitGraph = memo(function CommitGraph({
   }, []);
 
   // The user's pick; one a refresh dropped closes the inspector.
-  const shown = picked && commits.some((c) => c.hash === picked) ? picked : null;
+  const shown = useMemo(
+    () => (picked && commits.some((c) => c.hash === picked) ? picked : null),
+    [picked, commits],
+  );
   useEffect(() => {
     if (!shown) return setDetail(null);
     let live = true;
@@ -473,7 +484,10 @@ export const CommitGraph = memo(function CommitGraph({
   // continues the previous layout instead of redoing it (loadMore appends).
   const layoutRef = useRef<{ commits: CommitInfo[]; layout: GraphLayout } | null>(null);
   const { rows, maxLanes } = useMemo(() => {
-    if (searching) return NO_LAYOUT;
+    if (searching) {
+      layoutRef.current = null;
+      return NO_LAYOUT;
+    }
     const p = layoutRef.current;
     const n = p?.commits.length ?? 0;
     const appended = p && n > 0 && n <= commits.length && p.commits[n - 1] === commits[n - 1];
