@@ -364,8 +364,12 @@ pub async fn diff_commit_file(
 }
 
 #[tauri::command]
-pub async fn repo_stat(state: State<'_, AppState>, repo_id: String) -> Result<git::RepoStat, String> {
-    git::repo_stat(&state.repo_path(&repo_id)?)
+pub async fn repo_stat(
+    state: State<'_, AppState>,
+    repo_id: String,
+    include_status: Option<bool>,
+) -> Result<git::RepoStat, String> {
+    git::repo_stat(&state.repo_path(&repo_id)?, include_status.unwrap_or(false))
 }
 
 #[tauri::command]

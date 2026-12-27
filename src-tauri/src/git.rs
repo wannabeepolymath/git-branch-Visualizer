@@ -33,7 +33,7 @@ pub struct CommitInfo {
     pub refs: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileChange {
     pub status: String,
@@ -52,7 +52,7 @@ pub struct CommitDetail {
 }
 
 /// Working-tree status split into index (staged) and worktree (unstaged) changes.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkingStatus {
     pub staged: Vec<FileChange>,
@@ -889,17 +889,20 @@ pub struct RepoStat {
     dirty: usize,
     ahead: u32,
     behind: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<WorkingStatus>,
 }
 
 /// The project rail only needs the main checkout's counts. Ask status for
 /// its branch header instead of walking every branch and sending all files.
-pub fn repo_stat(repo: &str) -> Result<RepoStat, String> {
+pub fn repo_stat(repo: &str, include_status: bool) -> Result<RepoStat, String> {
     let out = git(repo, &["status", "--porcelain=v1", "-z", "--branch", "--ahead-behind", "--untracked-files=all"])?;
     let (header, files) = out.split_once('\0').ok_or("missing status branch header")?;
     // Under LC_ALL=C the optional suffix is the same as %(upstream:track).
     let (ahead, behind) = header.rsplit_once(" [").map_or((0, 0), |(_, track)| parse_upstream_track(track));
     let dirty = status_entries(files).map(|(_, _, path)| path).collect::<HashSet<_>>().len();
-    Ok(RepoStat { dirty, ahead, behind })
+    let status = include_status.then(|| parse_status_porcelain(files));
+    Ok(RepoStat { dirty, ahead, behind, status })
 }
 
 pub fn get_status(repo: &str) -> Result<WorkingStatus, String> {
@@ -1764,7 +1767,10 @@ mod tests {
     fn rail_counts_match_status_and_upstream() {
         let repo = scratch_repo("rail");
         let counts = |dirty, ahead, behind| {
-            assert_eq!(repo_stat(&repo).unwrap(), RepoStat { dirty, ahead, behind });
+            let mut expected = RepoStat { dirty, ahead, behind, status: None };
+            assert_eq!(repo_stat(&repo, false).unwrap(), expected);
+            expected.status = Some(get_status(&repo).unwrap());
+            assert_eq!(repo_stat(&repo, true).unwrap(), expected);
         };
         counts(0, 0, 0); // unborn
         commit(&repo, "a", "1", "base");

@@ -1,6 +1,6 @@
 // Run in Bun with a fake Tauri bridge. No desktop window or Git processes.
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { getBranches, getLog, getStatus, type CommitInfo } from "./ipc";
+import { getBranches, getLog, getRepoStat, getStatus, type CommitInfo } from "./ipc";
 
 Object.assign(globalThis, { window: {} });
 const calls: string[] = [];
@@ -41,4 +41,29 @@ await getLog("app", refs, 0, 2, "text", page);
 await getLog("app", refs, 0, 3, "", page);
 await getLog("app", refs, 0, 2, "", [commit("m", "b", "a"), page[1]]);
 check(hints.length === 7 && hints.every((h, i) => h === (i === 0)), "linear history eligibility");
+
+const counts = { dirty: 1, ahead: 2, behind: 0 };
+const files = { staged: [], unstaged: [{ status: "?", path: "new" }] };
+const scans: string[] = [];
+mockIPC((cmd, args) => {
+  const { repoId, includeStatus } = args as { repoId: string; includeStatus?: boolean };
+  scans.push(`${repoId}/${cmd}${includeStatus ? "+files" : ""}`);
+  if (cmd === "get_status") return files;
+  if (repoId === "broken") throw new Error("branch lookup failed");
+  return includeStatus ? { ...counts, status: files } : counts;
+});
+for (const railFirst of [true, false]) {
+  scans.length = 0;
+  const [stat, status] = railFirst
+    ? await Promise.all([getRepoStat("app"), getStatus("app")])
+    : await Promise.all([getStatus("app"), getRepoStat("app")]).then(([s, r]) => [r, s] as const);
+  check(scans.join() === "app/repo_stat+files", "one main checkout scan in either order");
+  check(JSON.stringify(stat) === JSON.stringify(counts), "rail must not retain file lists");
+  check(status.unstaged[0].path === "new", "status consumer gets the files");
+}
+scans.length = 0;
+await Promise.all([getRepoStat("app"), getStatus("app", "linked"), getStatus("other")]);
+check(scans.sort().join() === "app/get_status,app/repo_stat,other/get_status", "separate targets");
+const [rail, fallback] = await Promise.allSettled([getRepoStat("broken"), getStatus("broken")]);
+check(rail.status === "rejected" && fallback.status === "fulfilled", "branch failure leaves files usable");
 console.log("ipc.check: all assertions passed");

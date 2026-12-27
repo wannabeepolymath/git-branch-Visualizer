@@ -174,8 +174,28 @@ export interface RepoStat {
   ahead: number;
 }
 
-export const getRepoStat = (repoId: string): Promise<RepoStat> =>
-  invoke("repo_stat", { repoId });
+// Header and App mount in the same effect flush. Give either one until
+// the next microtask to join, without retaining file lists in rail state.
+type RailRead = RepoStat & { status?: WorkingStatus };
+type Scan = { files: boolean; rail?: Promise<RailRead> };
+const scans = new Map<string, Scan>();
+function mainScan(repoId: string): Scan {
+  const scan = scans.get(repoId);
+  if (scan) return scan;
+  const next = { files: false };
+  scans.set(repoId, next);
+  queueMicrotask(() => scans.delete(repoId));
+  return next;
+}
+
+export async function getRepoStat(repoId: string): Promise<RepoStat> {
+  const scan = mainScan(repoId);
+  scan.rail ??= Promise.resolve().then(() =>
+    invoke<RailRead>("repo_stat", { repoId, includeStatus: scan.files }),
+  );
+  const { dirty, ahead, behind } = await scan.rail;
+  return { dirty, ahead, behind };
+}
 
 // App and the active tab can request the same data in one React effect
 // flush. Forget the promise before the next refresh, even if Git is still busy.
@@ -246,9 +266,17 @@ export const diffCommitFile = (repoId: string, hash: string, path: string): Prom
 
 // `worktreePath` routes the action to a linked worktree's working dir. Omit (or
 // pass undefined) to act on the repo's main worktree.
-export const getStatus = shareRead((repoId: string, worktreePath?: string): Promise<WorkingStatus> =>
-  invoke("get_status", { repoId, worktreePath }),
-);
+export const getStatus = shareRead(async (repoId: string, worktreePath?: string): Promise<WorkingStatus> => {
+  if (worktreePath === undefined) {
+    const scan = mainScan(repoId);
+    scan.files = true;
+    await Promise.resolve();
+    // Branch tracking can fail even when a plain status still works.
+    const status = await scan.rail?.then((r) => r.status, () => undefined);
+    if (status) return status;
+  }
+  return invoke("get_status", { repoId, worktreePath });
+});
 
 /** Unified diff for one path. `staged` = index vs HEAD; else worktree vs index. */
 export const diffFile = (
