@@ -528,6 +528,18 @@ fn is_dirty(path: &str) -> bool {
 type AheadBehind = HashMap<(String, String), (u32, u32)>;
 static AHEAD_BEHIND: LazyLock<Mutex<AheadBehind>> = LazyLock::new(Default::default);
 
+// Keep small, recently used listings together so switching projects (or
+// opening Worktrees) doesn't evict every range. Always fit one full listing.
+const RANGE_BUDGET: usize = 256;
+
+fn remember_counts(cache: &mut AheadBehind, fresh: AheadBehind) {
+    if cache.len() + fresh.len() > RANGE_BUDGET {
+        *cache = fresh;
+    } else {
+        cache.extend(fresh);
+    }
+}
+
 /// Above this many uncached pairs, one `%(upstream:track)` pass beats a
 /// `rev-list` per pair.
 const MAX_SINGLE_COUNTS: usize = 8;
@@ -626,7 +638,7 @@ pub fn get_branches(repo: &str, include_remotes: bool) -> Result<Vec<BranchInfo>
                 }
                 fresh.insert(key, ab);
             }
-            *cache = fresh; // ponytail: only this listing's pairs — it serves the active repo
+            remember_counts(&mut cache, fresh);
             return Ok(rows.into_iter().map(|r| r.0).collect());
         }
     }
@@ -652,11 +664,11 @@ pub fn get_branches(repo: &str, include_remotes: bool) -> Result<Vec<BranchInfo>
     for row in &rows {
         let Some(key) = pair(row, &commit_of) else { continue };
         let name = row.0.name.as_str();
-        if before.get(name) == Some(&key) && after.get(name) == Some(&key) {
+        if key.0 != key.1 && before.get(name) == Some(&key) && after.get(name) == Some(&key) {
             fresh.insert(key, (row.0.ahead, row.0.behind));
         }
     }
-    *cache = fresh;
+    remember_counts(&mut cache, fresh);
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
@@ -1799,6 +1811,16 @@ mod tests {
     }
 
     #[test]
+    fn old_ranges_are_bounded_without_truncating_large_listings() {
+        let ranges = |n| (0..n).map(|i| ((i.to_string(), "up".into()), (1, 2))).collect();
+        let mut cache = ranges(RANGE_BUDGET + 1);
+        remember_counts(&mut cache, ranges(2));
+        assert_eq!(cache.len(), 2);
+        remember_counts(&mut cache, ranges(RANGE_BUDGET + 1));
+        assert_eq!(cache.len(), RANGE_BUDGET + 1);
+    }
+
+    #[test]
     fn ahead_behind_matches_track_cold_and_cached() {
         let repo = scratch_repo("ahead-behind");
         commit(&repo, "a", "1", "base");
@@ -1812,8 +1834,8 @@ mod tests {
 
         // Ground truth: the slow %(upstream:track) path.
         let tracked = git(&repo, &["for-each-ref", &format!("--format={REF_FORMAT}"), "refs/heads/main"]).unwrap();
-        let truth = parse_for_each_ref_line(tracked.trim_end(), false).unwrap();
-        assert_eq!((truth.ahead, truth.behind), (2, 1));
+        let expected = parse_for_each_ref_line(tracked.trim_end(), false).unwrap();
+        assert_eq!((expected.ahead, expected.behind), (2, 1));
 
         for pass in ["cold", "cached"] {
             let bs = get_branches(&repo, true).unwrap();
@@ -1824,7 +1846,14 @@ mod tests {
             let up = bs.iter().find(|b| b.name == "up").unwrap();
             assert_eq!((up.ahead, up.behind), (0, 0), "{pass}: no upstream of its own");
         }
-        assert!(AHEAD_BEHIND.lock().unwrap().values().any(|&v| v == (2, 1)));
+        // Visiting an unrelated project should not throw away this range.
+        let other = scratch_repo("ahead-behind-other");
+        commit(&other, "f", "1", "unrelated");
+        assert_eq!(shown(&other), truth(&other));
+        let id = |name| git(&repo, &["rev-parse", name]).unwrap().trim().to_owned();
+        let key = (id("main"), id("up"));
+        assert_eq!(lock(&AHEAD_BEHIND).get(&key), Some(&(2, 1)));
+        assert_eq!(shown(&repo), truth(&repo));
     }
 
     /// ahead/behind of every local branch as the slow %(upstream:track) path sees it.
