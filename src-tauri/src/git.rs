@@ -750,7 +750,9 @@ pub fn get_log(
     linear_hint: bool,
 ) -> Result<Vec<CommitInfo>, String> {
     let query = query.trim();
-    let key = format!("{repo}\n{query}");
+    // Changing the branch filter discards the old page even if the text
+    // stayed the same. Pagination and refresh keep the same search alive.
+    let key = search_key(repo, refs, query);
     claim(&key, seq);
     // Hex-only, so it can't smuggle an option into rev-parse.
     if query.len() >= 7 && query.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -791,7 +793,7 @@ struct Searches {
     /// The newest request seen: (frontend sequence number, key). Requests run on
     /// parallel workers, so arrival order isn't request order; the frontend's is.
     latest: (u64, String),
-    /// Running searches, keyed by repo + query.
+    /// Running searches, keyed by repo + ordered refs + query.
     running: Vec<(String, Child)>,
 }
 static SEARCHES: Mutex<Searches> = Mutex::new(Searches { latest: (0, String::new()), running: Vec::new() });
@@ -799,6 +801,11 @@ static SEARCHES: Mutex<Searches> = Mutex::new(Searches { latest: (0, String::new
 /// Returned for a search a newer request replaced. The frontend has already moved
 /// on and drops it (its live/generation check fails), so no one sees this text.
 const SUPERSEDED: &str = "search superseded";
+
+fn search_key(repo: &str, refs: &[String], query: &str) -> String {
+    // Paths and Git arguments cannot contain NUL, refs cannot contain LF.
+    format!("{repo}\0{}\0{query}", refs.join("\n"))
+}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -1924,7 +1931,10 @@ mod tests {
     #[test]
     fn only_a_newer_request_kills_other_searches() {
         let sleeper = || Command::new("sleep").arg("30").spawn().unwrap();
-        let (a, b, c) = ("t\nquery a", "t\nquery b", "t\nquery c");
+        let a = &search_key("t", &[], "query a");
+        let b = &search_key("t", &[], "query b");
+        let c = &search_key("t", &["main".into()], "query a");
+        assert_ne!(a, b);
         let base = 1u64 << 50; // above any real sequence
         claim(a, base + 10);
         let pid = {
@@ -1939,7 +1949,7 @@ mod tests {
         claim(a, base + 12);
         assert!(running(pid), "a newer request for the same query keeps it");
         claim(c, base + 20);
-        assert!(!running(pid), "a newer request for another query kills it");
+        assert!(!running(pid), "the same text on another branch supersedes the search");
         // and it was reaped: no such process any more
         let alive = Command::new("kill").args(["-0", &pid.to_string()]).status().unwrap().success();
         assert!(!alive, "killed search was reaped");
