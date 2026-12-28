@@ -1,5 +1,6 @@
 // Run in Bun with a fake Tauri bridge. No desktop window or Git processes.
 import { mockIPC } from "@tauri-apps/api/mocks";
+import { rememberBranches } from "./cache";
 import { getBranches, getLog, getRepoStat, getStatus, type CommitInfo } from "./ipc";
 
 Object.assign(globalThis, { window: {} });
@@ -16,6 +17,21 @@ mockIPC((command, args) => {
 function check(value: boolean, message: string) {
   if (!value) throw new Error(message);
 }
+
+const main = {
+  name: "main", isCurrent: true, isRemote: false, upstream: "origin/main",
+  ahead: 1, behind: 0, lastCommitTime: 1710000000, lastCommitSubject: "Initial version",
+};
+const saved = rememberBranches("app", [main]);
+check(rememberBranches("app", [{ ...main }]) === saved, "reuse unchanged branches");
+check(rememberBranches("other", [{ ...main }]) !== saved, "separate project caches");
+for (const field of Object.keys(main) as (keyof typeof main)[]) {
+  const v = main[field];
+  const changed = { ...main, [field]: typeof v === "boolean" ? !v : typeof v === "number" ? v + 1 : v + "2" };
+  check(rememberBranches("app", [changed])[0] === changed, `changed branch ${field}`);
+  rememberBranches("app", saved);
+}
+check(!rememberBranches("app", []).length, "deleted final branch");
 
 const branches = getBranches("app");
 const status = getStatus("app", "work");

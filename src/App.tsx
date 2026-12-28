@@ -19,7 +19,7 @@ import {
   type Settings,
   type WorktreeMetadata,
 } from "./lib/ipc";
-import { cached, remember } from "./lib/cache";
+import { cached, remember, rememberBranches } from "./lib/cache";
 import { BranchPane } from "./components/BranchPane";
 import { ChangesView, changeCount, useWorkingStatus } from "./components/ChangesView";
 import { CommitGraph } from "./components/CommitGraph";
@@ -45,7 +45,6 @@ const savedTab = (): Tab => {
   return TABS.some(([id]) => id === t) ? (t as Tab) : "history";
 };
 
-// ponytail: JSON compare; ~1 ms for 1,000 branches, far less than re-rendering them.
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 export default function App() {
@@ -285,18 +284,16 @@ export default function App() {
     getBranches(repoId)
       .then((b) => {
         if (!live) return;
-        // Keep the old array when nothing changed, so the (memoized) branch list
-        // doesn't re-render on every refresh.
-        remember(`branches:${repoId}`, b);
-        setBranches((cur) => (sameJson(cur, b) ? cur : b));
+        setBranches(rememberBranches(repoId, b));
         // Drop refs whose branch is gone (deleted or renamed). Otherwise the graph
         // keeps filtering on a dead name — every refresh fails with a git fatal
         // while still rendering the old commits, and no sidebar row is highlighted
         // to show what the stuck filter even is.
-        const names = new Set(b.map((x) => x.name));
-        setSelectedRefs((cur) =>
-          cur.every((r) => names.has(r)) ? cur : cur.filter((r) => names.has(r)),
-        );
+        setSelectedRefs((cur) => {
+          if (!cur.length) return cur;
+          const names = new Set(b.map((x) => x.name));
+          return cur.every((r) => names.has(r)) ? cur : cur.filter((r) => names.has(r));
+        });
       })
       .catch((e: unknown) => show(String(e)));
     return () => {

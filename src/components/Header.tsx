@@ -261,7 +261,13 @@ export function Header({
     for (const id of railKey.split("\n").filter(Boolean)) {
       getRepoStat(id).then(
         (stat) => {
-          if (!dead) setStats((s) => ({ ...s, [id]: stat }));
+          if (dead) return;
+          setStats((s) => {
+            const prev = s[id];
+            return prev?.dirty === stat.dirty && prev.ahead === stat.ahead && prev.behind === stat.behind
+              ? s
+              : { ...s, [id]: stat };
+          });
         },
         () => {}, // a repo that vanished just shows no dot
       );
